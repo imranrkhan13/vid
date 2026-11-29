@@ -4,7 +4,7 @@ key_url points at the page where a key for that provider is obtained (free signu
 CATALOG: list[dict] = [
     dict(id="pollinations", name="Pollinations (gen.pollinations.ai)", category="native_api", implemented=True, verification="adapter-untested-live",
          host_family="pollinations", docs_url="https://gen.pollinations.ai/api/docs/open-api/generate-schema",
-         key_url="https://auth.pollinations.ai/",
+         key_url="https://enter.pollinations.ai/",
          notes="Async media jobs with per-second pollen pricing. On 2026-11-27 every video model in its public listing was flagged paid_only, so the pool is treated as paid and blocked unless paid spend is approved for the project."),
     dict(id="llm_openai_compat", name="Planner LLM (OpenAI-compatible endpoint)", category="llm", implemented=True, verification="contract-tested",
          host_family="llm", docs_url="", key_url="",
