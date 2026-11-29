@@ -9,6 +9,7 @@ AI-generated MP4s (2s and 4s clips). Facts and limits, none of them hard-coded a
 - The host is fixed in code (no user-supplied URL), and results are downloaded only from that same host.
 - Output is small (about 704x384 at <=8s). The model is a weights-available open model; check its license before commercial use."""
 from __future__ import annotations
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,6 +23,7 @@ from .base import CostEstimate, GenerationRequest, JobStatus, ProviderError, Quo
 HOST = "https://lightricks-ltx-video-distilled.hf.space"
 JOIN = "/gradio_api/queue/join"
 DATA = "/gradio_api/queue/data"
+STREAM_DEADLINE_S = 40.0
 _RESULTS: dict[str, dict] = {}      # session id -> parsed completion (a Gradio event stream is consumed as it is read)
 
 
@@ -153,22 +155,27 @@ class HFSpaceLTXProvider(VideoProvider):
             raise ProviderError("UNSUPPORTED_REQUEST", "bad job id")
         done, state = None, "queued"
         try:
-            async with self._client() as cl:
-                async with cl.stream("GET", DATA, params={"session_hash": job_id}, timeout=httpx.Timeout(30, read=25)) as r:
-                    self._norm_http(r)
-                    async for line in r.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        try:
-                            m = json.loads(line[5:])
-                        except ValueError:
-                            continue
-                        if m.get("msg") == "process_starts":
-                            state = "running"
-                        elif m.get("msg") == "process_completed":
-                            done = m
-                            break
-        except httpx.ReadTimeout:
+            # A Gradio event stream for an unknown or already-consumed session never ends: it keeps sending heartbeats, which resets
+            # the httpx read timeout. Bound the whole read so one stuck job can never block the worker.
+            async def _read():
+                nonlocal done, state
+                async with self._client() as cl:
+                    async with cl.stream("GET", DATA, params={"session_hash": job_id}, timeout=httpx.Timeout(30, read=25)) as r:
+                        self._norm_http(r)
+                        async for line in r.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            try:
+                                m = json.loads(line[5:])
+                            except ValueError:
+                                continue
+                            if m.get("msg") == "process_starts":
+                                state = "running"
+                            elif m.get("msg") == "process_completed":
+                                done = m
+                                break
+            await asyncio.wait_for(_read(), timeout=STREAM_DEADLINE_S)
+        except (httpx.ReadTimeout, asyncio.TimeoutError):
             return JobStatus(state=state)
         except httpx.HTTPError as e:
             raise ProviderError("PROVIDER_UNAVAILABLE", type(e).__name__)
@@ -211,6 +218,15 @@ class HFSpaceLTXProvider(VideoProvider):
         except httpx.HTTPError as e:
             raise ProviderError("DOWNLOAD_FAILED", type(e).__name__)
         return dest
+
+    def export_result(self, job_id: str) -> dict | None:
+        """Result reference the engine stores in the database, so a restart does not lose a finished clip."""
+        r = _RESULTS.get(job_id)
+        return dict(r) if r and r.get("ok") else None
+
+    def import_result(self, job_id: str, data: dict | None) -> None:
+        if data and data.get("ok") and isinstance(data.get("url"), str) and _is_result_url(data["url"]):
+            _RESULTS[job_id] = {"ok": True, "url": data["url"]}
 
     async def cancel_job(self, job_id: str) -> None:
         return None
