@@ -1147,7 +1147,11 @@ def project_report(pid: str, user: User = Depends(A.current_user), db: Session =
     ex = db.query(ExportJob).filter_by(project_id=p.id, status="DONE").order_by(ExportJob.created_at.desc()).first()
     if not ex or not (ex.files or {}).get("report"):
         raise HTTPException(404, "no export report yet")
-    return json.loads(Path(ex.files["report"]).read_text())
+    restore_file(ex.files["report"])     # the free-plan disk is cleared on redeploy; the file is restored from the database like the other export files
+    try:
+        return json.loads(Path(ex.files["report"]).read_text())
+    except (OSError, ValueError):
+        raise HTTPException(404, "report file not available")
 
 
 @router.get("/dashboard")
