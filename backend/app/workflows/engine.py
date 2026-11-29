@@ -331,8 +331,15 @@ async def poll_job(db: Session, p: VideoProject, s: VideoScene, job: GenerationJ
     elapsed = (utcnow() - started).total_seconds()
     caps = await prov.get_capabilities()
     timeout_s = float((cred.config or {}).get("job_timeout_s", max(60.0, caps.get("est_latency_s", 60) * 5)))
+    if hasattr(prov, "import_result"):
+        prov.import_result(job.provider_job_id, (job.request or {}).get("result_ref"))
     try:
         st = await prov.get_job_status(job.provider_job_id)
+        if st.state == "succeeded" and hasattr(prov, "export_result") and not (job.request or {}).get("result_ref"):
+            ref = prov.export_result(job.provider_job_id)
+            if ref:
+                job.request = {**(job.request or {}), "result_ref": ref}
+                db.commit()
     except Exception as e:  # noqa: BLE001
         err = await prov.normalize_error(e)
         if err.code in ("PROVIDER_UNAVAILABLE", "RATE_LIMITED") and elapsed < timeout_s:
@@ -707,7 +714,13 @@ async def tick():
         db.close()
     for pid in pids:
         try:
-            await advance(pid)
+            await asyncio.wait_for(advance(pid), timeout=float(os.environ.get("VGOH_ADVANCE_TIMEOUT", "420")))
+        except asyncio.TimeoutError:
+            d2 = new_session()
+            try:
+                emit(d2, pid, "engine_error", "engine step exceeded its time limit and was abandoned; it will be retried on the next tick")
+            finally:
+                d2.close()
         except Exception as e:  # noqa: BLE001
             d2 = new_session()
             try:
