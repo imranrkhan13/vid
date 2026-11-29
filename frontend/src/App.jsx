@@ -335,7 +335,7 @@ function Waking() {
   useEffect(() => { const t = setTimeout(() => setSlow(true), 3000); return () => clearTimeout(t) }, [])
   return <div className="mut" style={{ padding: 20 }} role="status">
     <p>Loading…</p>
-    {slow && <p>The server is waking up. It sleeps when idle on the free plan, so the first load can take up to a minute. This page will continue by itself.</p>}
+    {slow && <p>The server may be waking up. It sleeps when idle on the free plan, so the first load can take a little while. This page will continue by itself.</p>}
   </div>
 }
 
