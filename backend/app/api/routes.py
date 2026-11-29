@@ -495,6 +495,11 @@ def resume(pid: str, user: User = Depends(A.current_user), db: Session = Depends
         raise HTTPException(409, "project is not paused")
     for s in db.query(VideoScene).filter_by(project_id=p.id).all():
         s.not_before = None
+        # A user resume is an explicit "try again": scenes that were steered away from a provider after a timeout or
+        # failure may use it again (otherwise a project with one connected provider can never finish after one timeout).
+        s.avoid_providers = []
+        if s.status != "ACCEPTED":
+            s.retries = 0
     E.emit(db, p.id, "resumed", "resumed by user")
     E.set_project(db, p, "GENERATING", "resumed")
     return ser_project(db, p)
