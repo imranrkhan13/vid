@@ -6,6 +6,13 @@ const tone = (s) => ({ COMPLETED: 'ok', ACCEPTED: 'ok', READY: 'ok', GENERATING:
 const Pill = ({ s, children }) => <span className={'pill ' + tone(s)}>{children || s}</span>
 const fmt = (n) => (n == null ? 'unknown' : Number(n).toFixed(1))
 
+function fmtTime(at) {
+  if (!at) return ''
+  const hasZone = /(Z|[+-]\d\d:?\d\d)$/.test(at)
+  const d = new Date(hasZone ? at : at + 'Z')
+  return isNaN(d.getTime()) ? '' : d.toLocaleTimeString()
+}
+
 function useAsync(fn, deps) {
   const [st, setSt] = useState({ data: null, err: null, loading: true })
   const run = useCallback(() => fn().then((data) => setSt({ data, err: null, loading: false })).catch((err) => setSt((s) => ({ ...s, err, loading: false }))), deps)
@@ -56,7 +63,7 @@ function Dashboard() {
       <h2 style={{ marginTop: 28 }}>Your videos</h2>
       <div className="grid">{projects.map((p) => <a key={p.id} href={'#/p/' + p.id} className="card" style={{ color: 'inherit' }}>
         <div className="row"><h3 className="sp">{p.title}</h3><Pill s={p.status} /></div>
-        <div className="mut">{p.aspect_ratio} · {p.resolution} · {p.target_duration}s</div>
+        <div className="mut">{[p.aspect_ratio, p.resolution, p.target_duration + 's'].filter(Boolean).join(' · ')}</div>
         <div className="bar" style={{ marginTop: 10 }}><i style={{ width: Math.min(100, 100 * (p.accepted_duration || 0) / p.target_duration) + '%' }} /></div>
         <div className="mut" style={{ marginTop: 4 }}>{fmt(p.accepted_duration)}s of {p.target_duration}s accepted</div></a>)}</div>
     </>}
@@ -89,7 +96,7 @@ function Console({ pid }) {
   useEffect(() => { setEv([]); const es = new EventSource(`/api/v1/projects/${pid}/events`); es.onmessage = (m) => setEv((x) => [...x, JSON.parse(m.data)].slice(-400)); return () => es.close() }, [pid])
   useEffect(() => { if (ref.current) ref.current.scrollTop = ref.current.scrollHeight }, [ev])
   return <div className="console" ref={ref}>{ev.map((e) => <div key={e.id} className={/fail|error|exhaust|timeout/.test(e.kind) ? 'bad' : /handoff|provider_selected|recover/.test(e.kind) ? 'warn' : ''}>
-    <span className="t">{new Date(e.at + (e.at.endsWith('Z') ? '' : 'Z')).toLocaleTimeString()}</span> <span className="k">{e.kind}</span> {e.message}</div>)}{!ev.length && <span className="t">waiting for events…</span>}</div>
+    <span className="t">{fmtTime(e.at)}</span> <span className="k">{e.kind}</span> {e.message}</div>)}{!ev.length && <span className="t">waiting for events…</span>}</div>
 }
 
 function Process({ p, scenes, pid }) {
@@ -298,7 +305,7 @@ const FREE_PROVIDERS = [
 
 const NOT_FREE = [
   'fal.ai — no free API tier; occasional free credits apply to their playground only, not the API.',
-  'Pollinations — every video model was flagged paid_only on 2026-11-27.',
+  'Pollinations — every video model was flagged paid_only on 2026-11-27. Keys now come from https://enter.pollinations.ai/ (the old auth page is retired).',
   'Google Gemini API — no free tier for video; the Veo API models were shut down on 2026-10-22.',
   'Hugging Face Inference Providers — free accounts include no credits; PRO is $2/month.',
   'Runway, Luma, Kling, Pika APIs — no free tier listed on their pricing pages.',
