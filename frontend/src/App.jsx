@@ -330,11 +330,20 @@ function Help() {
   </>
 }
 
+function Waking() {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => { const t = setTimeout(() => setSlow(true), 3000); return () => clearTimeout(t) }, [])
+  return <div className="mut" style={{ padding: 20 }} role="status">
+    <p>Loading…</p>
+    {slow && <p>The server is waking up. It sleeps when idle on the free plan, so the first load can take up to a minute. This page will continue by itself.</p>}
+  </div>
+}
+
 export default function App() {
   const h = useHash(), [user, setUser] = useState(undefined)
   const load = () => get('/auth/me').then(setUser).catch(() => setUser(null))
   useEffect(() => { load() }, [])
-  if (user === undefined) return <p className="mut" style={{ padding: 20 }}>Loading…</p>
+  if (user === undefined) return <Waking />
   if (!user) return <Auth onAuth={load} />
   const m = h.match(/^\/p\/(.+)$/)
   const nav = [['/', 'Dashboard'], ['/new', 'New video'], ['/characters', 'Characters'], ['/providers', 'Providers'], ['/help', 'Help & keys'], ['/about', 'About']]
