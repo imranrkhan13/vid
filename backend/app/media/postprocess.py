@@ -14,6 +14,7 @@ Honesty rules:
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -36,12 +37,13 @@ def postprocess(src: Path, dest: Path, *, width: int, height: int, fps: int) -> 
     # hqdn3d: suppress provider compression noise before scaling (scaling noise
     # amplifies it). lanczos: highest-quality scaler ffmpeg ships. unsharp:
     # restores local contrast lost to upscaling — mild settings, no halos.
-    vf = (f"hqdn3d=1.5:1.5:6:6,"
-          f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,"
+    light = os.environ.get("VGOH_POSTPROCESS", "light").lower() != "full"
+    # "light" (default) keeps memory and CPU small enough for a 512 MB free host; set VGOH_POSTPROCESS=full for the denoise+sharpen chain.
+    vf = ("" if light else "hqdn3d=1.5:1.5:6:6,") + (f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,"
           f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-          f"unsharp=5:5:0.6:3:3:0.4,fps={fps}")
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vf", vf,
-           "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", str(dest)]
-    fx.run(cmd, timeout=1800)
+          f"{'' if light else 'unsharp=5:5:0.6:3:3:0.4,'}fps={fps}")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-threads", os.environ.get("VGOH_FFMPEG_THREADS", "1"), "-i", str(src), "-vf", vf,
+           "-threads", os.environ.get("VGOH_FFMPEG_THREADS", "1"), "-c:v", "libx264", "-preset", os.environ.get("VGOH_X264_PRESET", "veryfast"), "-crf", "20", "-pix_fmt", "yuv420p", str(dest)]
+    fx.run(cmd, timeout=int(os.environ.get('VGOH_POSTPROCESS_TIMEOUT', '300')))
     return {"applied": True, "source_width": sw, "source_height": sh,
             "note": f"upscaled from {sw}x{sh}; detail is interpolated, not native"}
