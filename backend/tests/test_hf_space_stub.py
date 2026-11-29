@@ -145,3 +145,37 @@ def test_connect_requires_run_budget_and_uses_runs_unit(app_client, env):
     cl = app_client(); signup(cl)
     r = cl.post("/api/v1/providers/hf_space_ltx/connect", json={"label": "x", "config": {}})
     assert r.status_code == 422 and "run budget" in r.text
+
+
+def test_heartbeat_only_stream_is_bounded_not_a_hang(monkeypatch):
+    """An unknown/consumed session streams heartbeats forever; the read must end at the deadline and report 'queued'."""
+    monkeypatch.setattr(H, "STREAM_DEADLINE_S", 0.3)
+    H._RESULTS.clear()
+
+    class Forever(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            while True:
+                yield b'data: {"msg": "heartbeat"}\n\n'
+                await asyncio.sleep(0.05)
+
+    def h(r):
+        return httpx.Response(200, stream=Forever())
+
+    p = mk(h)
+    st = asyncio.run(asyncio.wait_for(p.get_job_status("abc123"), timeout=5))
+    assert st.state == "queued"
+
+
+def test_finished_clip_reference_survives_a_restart():
+    H._RESULTS.clear()
+    h = h_ok(data=[{"video": {"url": GOOD}}, 1])
+    p = mk(h)
+    assert asyncio.run(p.get_job_status("sess1")).state == "succeeded"
+    ref = p.export_result("sess1")
+    assert ref and ref["url"] == GOOD
+    H._RESULTS.clear()                      # simulated process restart
+    p2 = mk(lambda r: httpx.Response(200, text=""))
+    p2.import_result("sess1", ref)
+    assert asyncio.run(p2.get_job_status("sess1")).state == "succeeded"
+    p2.import_result("sess2", {"ok": True, "url": "https://evil.example/x.mp4"})   # foreign hosts are refused
+    assert p2.export_result("sess2") is None
