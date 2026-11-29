@@ -1,0 +1,5 @@
+node_modules/
+.venv/
+core/tts/*.onnx
+core/tts/*.bin
+core/fonts/*.woff2
