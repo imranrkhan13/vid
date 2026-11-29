@@ -1,0 +1,25 @@
+The text files under render-engine/core (fonts are downloaded at setup, see below), plus render-engine/package.json, package-lock.json,
+requirements.txt and requirements-voice.txt, are copied from Lemo-Opuscar
+(https://github.com/Lemomo-AI/lemo-opuscar, commit 439b98af08b04400f8fd8a8dd19cd773c0c96532, v2.0.0).
+
+Copyright (c) 2026 SecondFirst Pty Ltd, trading as LemoLab (created by Lemomo).
+Licensed under the MIT License (licenses/MIT.txt) for the code. The fonts in core/fonts are SIL OFL 1.1
+(licenses/OFL-1.1.txt). The upstream LICENSE file says this about code: "Code: MIT License ... the code in core/, tools/,
+styleboard/ and plugin/".
+
+NOT included on purpose: every Markdown guide, style prompt and skill instruction from that repository. Upstream licenses
+those under CC BY-NC 4.0, which does not allow shipping them inside a commercial product or service without a commercial licence.
+This repository does not contain or adapt them.
+
+Not bundled, downloaded at setup: the Kokoro model files (Apache 2.0, hexgrad / kokoro-onnx), see setup below.
+Upstream licence terms: https://github.com/Lemomo-AI/lemo-opuscar/blob/main/LICENSE
+
+Changes from upstream: removed core/tts/tts_zh.py and the edge-tts requirement (it calls an unofficial online Microsoft speech service);
+requirements-voice.txt lost that one line. Nothing else was edited. The comment in core/tts/tts.py that mentions tts_zh.py is stale.
+
+Fonts in core/fonts (SIL Open Font License 1.1, text in OFL-1.1.txt), copyright lines read from the font files' name tables:
+- ZCOOL KuaiLe: Copyright 2018 The ZCOOL KuaiLe Project Authors (https://github.com/googlefonts/zcool-kuaile)
+- Fredoka: Copyright 2016 The Fredoka Project Authors (https://github.com/hafontia/Fredoka-One)
+- Lilita One: Copyright (c) 2011 Juan Montoreano (juan@remolacha.biz), with Reserved Font Name "Lilita One"
+- IM FELL English (Roman, Italic): Copyright (c) 2007 Igino Marini (www.iginomarini.com), with Reserved Font Name "IM FELL English"
+The WOFF2 subsets are not stored in this repository: setup.sh downloads them from the upstream repository at the pinned commit and verifies their sha256. Reserved font names apply: do not publish modified versions under those names.
