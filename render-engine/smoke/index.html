@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0;background:#111"><canvas id="c" width="1920" height="1080"></canvas>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d');
+window.DUR=2;
+window.render=function(t){
+  x.fillStyle='#f2e4c4';x.fillRect(0,0,1920,1080);
+  x.fillStyle='#d9573b';x.beginPath();x.arc(300+t*600,540+Math.sin(t*6)*120,110,0,7);x.fill();
+  x.fillStyle='#1f3a4d';x.font='bold 96px sans-serif';x.fillText('vid render engine smoke test',200,200);
+};
+window.TEXTS=()=>[];
+window.render(0);window.READY=true;
+</script>
