@@ -15,7 +15,7 @@ def test_synthesized_narration_is_in_the_export(app_client, env):
     segs = cl.ok("put", f"/api/v1/projects/{pid}/narration", json={"segments": [
         {"text": "Clouds hold tiny drops of water.", "start_time": 0.2, "end_time": 3.8},
         {"text": "When they grow heavy, the drops fall as rain.", "start_time": 4.2, "end_time": 7.8}]})
-    r = cl.ok("post", f"/api/v1/projects/{pid}/narration/synthesize")
+    r = cl.ok("post", f"/api/v1/projects/{pid}/narration/synthesize?voice=basic")
     assert r["segments"] == 2 and r["engine"] == "espeak-ng" and 7.0 < r["duration"] <= 8.05
     cl.ok("post", "/api/v1/providers/manual/connect", json={"label": "me", "config": {}})
     cl.ok("post", f"/api/v1/projects/{pid}/generate")
@@ -33,3 +33,35 @@ def test_synthesized_narration_is_in_the_export(app_client, env):
     v = subprocess.run(["ffmpeg", "-i", str(out), "-vn", "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
     mean = float([l for l in v.splitlines() if "mean_volume" in l][0].split(":")[1].split()[0])
     assert mean > -50, v[-300:]
+
+
+def _planned(cl):
+    pid = cl.ok("post", "/api/v1/projects", json={"title": "Voice", "concept": "A cloud explains rain", "target_duration": 6, "resolution": "720p",
+                                                   "scene_count": 2, "require_storyboard_approval": False})["id"]
+    cl.ok("post", f"/api/v1/projects/{pid}/plan", json={})
+    cl.ok("put", f"/api/v1/projects/{pid}/narration", json={"segments": [
+        {"text": "Clouds hold tiny drops of water.", "start_time": 0.2, "end_time": 3.0},
+        {"text": "When they grow heavy, the drops fall as rain.", "start_time": 3.2, "end_time": 5.8}]})
+    return pid
+
+
+def test_default_voice_is_the_offline_neural_one_when_installed(app_client, env):
+    """The render-engine ships a free offline neural voice (Kokoro); when it is installed, the default
+    synthesize uses it in place of the eSpeak baseline and stores the same master-narration track."""
+    from app.media import kokoro
+    if not kokoro.available():
+        pytest.skip("offline neural voice (Kokoro) not installed on this host")
+    cl = app_client(); signup(cl)
+    pid = _planned(cl)
+    r = cl.ok("post", f"/api/v1/projects/{pid}/narration/synthesize")
+    assert r["engine"] == "kokoro" and r["segments"] == 2 and 5.5 < r["duration"] <= 6.05
+    assert r.get("voice")
+
+
+def test_baseline_voice_still_works_when_neural_is_unavailable(app_client, env, monkeypatch):
+    """The button must never dead-end: with no neural voice on the host the default falls back to eSpeak."""
+    monkeypatch.setenv("VGOH_RENDER_ENGINE_DIR", str(env / "no-engine"))
+    cl = app_client(); signup(cl)
+    pid = _planned(cl)
+    r = cl.ok("post", f"/api/v1/projects/{pid}/narration/synthesize")
+    assert r["engine"] == "espeak-ng" and r["segments"] == 2

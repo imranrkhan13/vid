@@ -12,6 +12,12 @@ from .mock import MockProvider, VARIANTS
 # prices or credits for third parties. Research results are added in docs/PROVIDER_RESEARCH.md and
 # data/provider_catalog.json (see providers/catalog_data.py) with a verification date and source URL.
 CORE_PROVIDERS = [
+    dict(id="render_engine", name="render-engine (code-rendered film, free)", category="native_api", implemented=True,
+         verification="real-local", host_family="render_engine",
+         notes="Runs on this host: headless Chrome draws each storyboard scene as a motion-graphic shot in the project's "
+               "own palette and ffmpeg encodes it (render-engine/, MIT). REAL rendered video, not a simulation, and no AI "
+               "film model and no key or cost. The free neural voice (Kokoro) narrates at export. Availability depends on the "
+               "host having node, the engine's dependencies and its browser installed; the health check reports it."),
     dict(id="mock_a", name="MOCK Provider A", category="mock", implemented=True, verification="simulation", host_family="mock_a",
          notes="Deterministic simulation for testing orchestration. Not AI generation."),
     dict(id="mock_b", name="MOCK Provider B", category="mock", implemented=True, verification="simulation", host_family="mock_b",

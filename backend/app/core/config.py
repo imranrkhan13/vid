@@ -78,5 +78,45 @@ class Settings:
     def mock_fast(self) -> bool:
         return _b("VGOH_MOCK_FAST", False)
 
+    # --- render-engine (code-rendered films: headless Chrome frames -> ffmpeg, offline Kokoro voice) ---
+    @property
+    def render_engine_dir(self) -> Path:
+        return Path(os.environ.get("VGOH_RENDER_ENGINE_DIR", str(ROOT / "render-engine"))).resolve()
+
+    @property
+    def render_engine_enabled(self) -> bool:
+        """Feature switch. Set VGOH_RENDER_ENGINE=0 to hide the provider entirely."""
+        return _b("VGOH_RENDER_ENGINE", True)
+
+    @property
+    def render_engine_jobs_dir(self) -> Path:
+        p = self.data_dir / "render_engine_jobs"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @property
+    def render_engine_node(self) -> str | None:
+        """Node executable for the render engine (default: `node` on PATH)."""
+        return os.environ.get("VGOH_RENDER_ENGINE_NODE") or None
+
+    @property
+    def render_engine_ffmpeg_dir(self) -> str | None:
+        """Directory that holds the ffmpeg/ffprobe the render engine must use (prepended to PATH), when they are not on PATH."""
+        return os.environ.get("VGOH_RENDER_ENGINE_FFMPEG_DIR") or None
+
+    @property
+    def render_engine_python(self) -> str | None:
+        """Python that has kokoro-onnx (for the offline voice). Default: <dir>/.venv/bin/python, else the backend's python."""
+        return os.environ.get("VGOH_RENDER_ENGINE_PYTHON") or None
+
+    @property
+    def render_engine_max_seconds(self) -> float:
+        """Longest single clip the engine will render (a free CPU host is slow); longer scenes are trimmed."""
+        return float(os.environ.get("VGOH_RENDER_ENGINE_MAX_SECONDS", "60"))
+
+    @property
+    def render_engine_timeout(self) -> float:
+        return float(os.environ.get("VGOH_RENDER_ENGINE_TIMEOUT", "900"))
+
 
 settings = Settings()

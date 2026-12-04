@@ -20,7 +20,7 @@ from app.database.models import (AudioTrack, Character, CharacterReferenceAsset,
                                  QuotaPool, SceneVersion, Storyboard, StyleProfile, User, VideoProject, VideoScene, WorkflowEvent, ProjectVersion, AuditLog)
 from app.directors import director as D
 from app.media import ffmpeg as fx
-from app.providers.base import ProviderError
+from app.providers.base import ProviderContext, ProviderError
 from app.providers.registry import build_provider, context_for
 from app.storage.local import project_dir, safe_name, persist_file as _persist, restore_file, StorageBudgetError
 from app.workflows import engine as E
@@ -428,17 +428,28 @@ async def _ensure_free_providers(db: Session, user: User, run_budget: int) -> li
     """Connect the maintainable free providers for this user if absent.
 
     Choice of providers the platform itself maintains:
-      * hf_space_ltx — the only REAL free video generator (community Space, no
-        key, no money). Its free GPU allowance is small and unreadable, so the
-        pool carries the user's run budget; when it is refused the engine marks
-        it exhausted and hands off.
+      * render_engine — the platform's own code-render engine (render-engine/, MIT):
+        headless Chrome draws each scene as a motion-graphic shot in the project
+        palette and ffmpeg encodes it. REAL free rendered video, no key, no cost,
+        no third party. Preferred whenever the host has it installed.
+      * hf_space_ltx — a REAL free AI video generator (community Space, no key, no
+        money). Its free GPU allowance is small and unreadable, so the pool carries
+        the user's run budget; when it is refused the engine marks it exhausted and
+        hands off.
       * manual — the always-available fallback: the harness writes the brief
         (with the full story context) and a human generates in any consumer UI
         and imports the clip. No key, no cost, never breaks.
     """
     connected: list[str] = []
     have = {c.provider_id for c in db.query(ProviderCredential).filter_by(user_id=user.id).all()}
-    for provider_id, balance in (("hf_space_ltx", float(run_budget)), ("manual", None)):
+    from app.providers.render_engine import RenderEngineProvider
+    prefs: list[tuple[str, float | None]] = []
+    if settings.render_engine_enabled:
+        ok, _ = RenderEngineProvider(ProviderContext(user_id=user.id, credential_id="probe", provider_id="render_engine"))._available()
+        if ok:
+            prefs.append(("render_engine", None))
+    prefs += [("hf_space_ltx", float(run_budget)), ("manual", None)]
+    for provider_id, balance in prefs:
         if provider_id in have:
             connected.append(provider_id)
             continue
@@ -777,9 +788,14 @@ async def upload_audio(pid: str, req: Request, filename: str = "narration.wav", 
 
 
 @router.post("/projects/{pid}/narration/synthesize")
-def synthesize_narration(pid: str, user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
-    """Free local voice (eSpeak NG): speaks each narration segment at its start time and stores it as the master narration."""
-    from app.media import tts
+def synthesize_narration(pid: str, voice: str = "neural", user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
+    """Free local voice, speaking each narration segment at its start time and storing it as the master narration.
+
+    voice=neural (default): the render-engine's offline Kokoro voice (real, natural) when it is installed;
+    voice=basic: the eSpeak NG baseline (robotic). Falls back to eSpeak when Kokoro is unavailable and the
+    caller did not insist on it, so the button always works.
+    """
+    from app.media import tts, kokoro
     p = project_of(db, user, pid)
     rows = db.query(NarrationSegment).filter_by(project_id=p.id).order_by(NarrationSegment.idx).all()
     if not rows:
@@ -788,6 +804,23 @@ def synthesize_narration(pid: str, user: User = Depends(A.current_user), db: Ses
     rows = [r for r in rows if (r.text or "").strip()]
     if not rows:
         raise HTTPException(422, "no narration text to speak; add a script first")
+    use_neural = voice != "basic" and kokoro.available()
+    if use_neural:
+        segs = [{"text": r.text, "start_time": r.start_time} for r in rows]
+        dest = project_dir(user.id, p.id) / "audio" / "kokoro_narration.wav"
+        try:
+            meta = kokoro.synthesize(segs, p.target_duration, dest, workdir=project_dir(user.id, p.id) / "audio" / "kokoro_work")
+        except Exception as e:  # noqa: BLE001 - never leave the button dead: fall back to eSpeak
+            use_neural = False
+            E.emit(db, p.id, "audio", f"neural voice unavailable, used the eSpeak baseline instead: {str(e)[:200]}")
+        else:
+            persist_file(dest)
+            t = AudioTrack(project_id=p.id, kind="master_narration", path=str(dest), duration=p.target_duration,
+                           meta={**meta, "filename": "kokoro_narration.wav", "source": "kokoro (offline neural voice, free)"})
+            db.add(t)
+            db.commit()
+            E.emit(db, p.id, "audio", f"narration voiced with the free neural voice (Kokoro, {len(rows)} segments, {p.target_duration:.1f}s)")
+            return {"id": t.id, "duration": p.target_duration, "segments": len(rows), "engine": "kokoro", "voice": meta.get("voice")}
     if not tts.available():
         raise HTTPException(503, "local text-to-speech is not available on this server")
     tmp = project_dir(user.id, p.id) / "audio" / "tts_parts"
