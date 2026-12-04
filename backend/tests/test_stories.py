@@ -53,7 +53,9 @@ def test_one_shot_story_is_idempotent_for_existing_connections(app_client, monke
     assert a["id"] != b["id"]
     conns = cl.ok("get", "/api/v1/providers")["connections"]
     auto = [c for c in conns if c["label"] == "auto"]
-    assert len(auto) == 2, "second story must reuse the existing connections, not duplicate them"
+    ids = [c["provider_id"] for c in auto]
+    assert len(ids) == len(set(ids)), "second story must reuse the existing connections, not duplicate them"
+    assert {"hf_space_ltx", "manual"} <= set(ids)
 
 
 def test_handoff_carries_the_full_story_so_far(app_client):

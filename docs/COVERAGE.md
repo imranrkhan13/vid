@@ -6,10 +6,10 @@ Spec: [SPEC.md](SPEC.md) (the original README, 33 sections). Status key: **Done*
 
 | # | Section | Status | Notes |
 |---|---|---|---|
-| 1 | Objective | Partial | End to end pipeline works with mock providers. Real AI generation through the app is not yet verified. |
+| 1 | Objective | Partial | End to end pipeline works end to end with the free `render_engine` (real rendered clips) and with mock providers. Real *AI* generation through the app is not yet verified. |
 | 2 | Core philosophy | Partial | Provider independence, honesty about credits (no hardcoded balances), QA gate kept. |
-| 3 | Provider research | Partial | docs/PROVIDER_RESEARCH.md: 17 providers, attempted vs docs-only. Two real adapters exist. |
-| 4 | Integration categories | Partial | native_api (Replicate, Pollinations), custom_http, manual, mock. No GPU worker category. |
+| 3 | Provider research | Partial | docs/PROVIDER_RESEARCH.md: 17 providers, attempted vs docs-only. Two real third-party adapters exist, plus the platform's own real code-render engine. |
+| 4 | Integration categories | Partial | native_api (Replicate, Pollinations), render_engine (local code-render), custom_http, manual, mock. No GPU worker category. |
 | 5 | Technology stack | Partial | FastAPI, SQLAlchemy, PostgreSQL/SQLite, FFmpeg, OpenCV, Vite/React JS. **Deviation: not Next.js/TS/Tailwind.** |
 | 6 | AI Director engine | Partial | Deterministic template planner by default. Optional BYOK planner via any OpenAI-compatible endpoint, contract-tested against a local stub only (never a real model). Falls back to the template planner on failure. |
 | 7 | Creative memory | Done (basic) | Style, character bible, versions, handoff history. |
@@ -22,7 +22,7 @@ Spec: [SPEC.md](SPEC.md) (the original README, 33 sections). Status key: **Done*
 | 14 | Cross-model context transfer | Done | Handoff packages with semantic and visual context (last frame, style, characters). Mock providers only. |
 | 15 | Character consistency | Partial | Reference assets and prompts. No identity-match test. |
 | 16 | Motion continuity | Partial | Continuity state, last-frame handoff, end-position tracking on mocks. |
-| 17 | Audio and narration | Partial | Upload narration, alignment, subtitles. No TTS provider. |
+| 17 | Audio and narration | Partial | Upload narration, alignment, subtitles, and free offline text-to-speech: the Kokoro neural voice (default, natural) with the eSpeak NG baseline as fallback. No lip sync, no music, no hosted TTS provider. |
 | 18 | Quality assurance | Partial | OpenCV heuristics (sharpness, motion, resolution, duration, palette). Not a human or model judgment. |
 | 19 | Error handling | Done | 14 error codes, retries, bounded QA retry. |
 | 20 | Open-source GPU workers | Not done | |
@@ -44,6 +44,7 @@ Spec: [SPEC.md](SPEC.md) (the original README, 33 sections). Status key: **Done*
 
 - **Real third party verified:** Replicate minimax/video-01 produced a 6s clip from the owner's free account in Replicate's web UI. API path through this app: not verified.
 - **Real, not verified live:** Pollinations adapter (needs a funded key; all its video models are flagged paid-only).
+- **Real, local, verified end to end:** `render_engine` — the full provider path (submit → render → job status → download) renders a real MP4 on the host from a storyboard scene, tested in `tests/test_render_engine.py`. Not AI generation: it is a running code-render engine, and it is not deployed on the free 512MB host.
 - **Mock only:** acceptance tests, failover, handoff, live smoke on https://vgoh.onrender.com.
 
 ## Status update (2026-11-27 03:20 IST)
