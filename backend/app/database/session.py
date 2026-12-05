@@ -49,7 +49,9 @@ def init_db():
     # harmless "already exists" error we swallow.
     from sqlalchemy import text
     with eng.begin() as conn:
-        for ddl in ("ALTER TABLE generation_providers ADD COLUMN key_url VARCHAR(500)",):
+        for ddl in ("ALTER TABLE generation_providers ADD COLUMN key_url VARCHAR(500)",
+                    "ALTER TABLE narration_segments ADD COLUMN spoken_seconds FLOAT",
+                    "ALTER TABLE narration_segments ADD COLUMN words JSON"):
             try:
                 conn.execute(text(ddl))
             except Exception:  # noqa: BLE001 - column already present

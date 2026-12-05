@@ -82,3 +82,9 @@ Known gaps (what a user would still miss):
 - Real AI video route: `hf_space_ltx` (free shared Hugging Face ZeroGPU Space, LTX-Video 0.9.8 13B distilled). One real clip (4.034s, 384x704) was generated through the live app and accepted by QA. The second scene was QA-rejected for first-frame continuity; an image-to-video continuity path was added and is only stub-tested. NO full real project has been exported yet.
 - Blocker: anonymous ZeroGPU quota (about 3 short clips per IP). A free Hugging Face token should raise it; not yet obtained. Reset time is unknown unless the Space reports one.
 - Output is small (about 704x384 at most) and is upscaled at export; the license is LTXV Open Weights 0.X (commercial use free under US$10M revenue).
+
+## Update (styles + the filmmaking skill)
+- Styles are a first-class look, not a label. `backend/app/directors/styles.py` holds the catalog (~40 styles in ~14 categories) and maps each to one of nine drawing programs (flat, brush, chalk, swiss, pixel, papercut, neon, blueprint, halftone) plus a palette, texture and type treatment; `backend/app/providers/assets/scene.js` draws them. The style flows brief → planner `style_bible` → handoff → the rendered page (section 6/7/14). `GET /api/v1/styles` lists the catalog; the New-video form and the one-shot hero have a picker.
+- Verified: `tests/test_styles.py` checks the catalog is valid, the resolver matches slug/English/Chinese, and — with the toolchain present — that two styles render **visibly different pixels** (mean-RGB distance between a flat and a pixel render). Style is carried in the storyboard prompt too.
+- The directing method is the repository's own skill in `plugin/skills/vgoh-film/` (SKILL.md + `scripts/setup.sh`). It is original writing; upstream's CC BY-NC 4.0 Markdown guides, prompts and per-style `STYLE.md` files are **not** copied. See THIRD_PARTY_NOTICES.md.
+

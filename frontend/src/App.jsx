@@ -20,6 +20,73 @@ function useAsync(fn, deps) {
   return [st, run]
 }
 
+// The film's look. Empty value = the app picks (its default style). The list comes from the server catalog.
+function StylePicker({ value, onChange }) {
+  const [st] = useAsync(() => get('/styles'), [])
+  const styles = st.data?.styles || []
+  const cats = [...new Set(styles.map((s) => s.category))]
+  return <>
+    <label>Style</label>
+    <select value={value} onChange={(e) => onChange(e.target.value)} disabled={st.loading}>
+      <option value="">{st.loading ? 'Loading styles…' : 'Auto — let the app choose'}</option>
+      {cats.map((c) => <optgroup key={c} label={c}>{styles.filter((s) => s.category === c).map((s) => <option key={s.slug} value={s.slug}>{s.en} · {s.cn}</option>)}</optgroup>)}
+    </select>
+  </>
+}
+
+// The narration voice. "Auto" lets the app pick one to match the film's style; "basic" is the robotic
+// eSpeak fallback. The neural voices come from GET /voices.
+function VoicePicker({ value, onChange }) {
+  const [st] = useAsync(() => get('/voices'), [])
+  const vs = st.data?.voices || []
+  const accents = [...new Set(vs.map((v) => v.accent))]
+  return <select value={value} onChange={(e) => onChange(e.target.value)} disabled={st.loading}
+    title="Offline neural voice (Kokoro). Auto matches the film style; Basic is a robotic fallback.">
+    <option value="">{st.loading ? 'Loading voices…' : 'Voice: Auto — match the style'}</option>
+    {accents.map((a) => <optgroup key={a} label={a}>{vs.filter((v) => v.accent === a).map((v) => <option key={v.id} value={v.id}>{v.name} · {v.gender} · {v.feel}</option>)}</optgroup>)}
+    <option value="basic">Basic (robotic) — no download</option>
+  </select>
+}
+
+// Word-by-word caption timing using the user's own speech-to-text key. Any one connected engine is enough.
+function AlignCaptions({ pid, onDone }) {
+  const [st] = useAsync(() => get('/stt/providers'), [])
+  const [pid2, setPid2] = useState(''), [busy, setBusy] = useState(false), [msg, setMsg] = useState(''), [err, setErr] = useState('')
+  const conn = (st.data?.providers || []).filter((p) => (st.data?.connected || []).includes(p.id) && p.file_stt)
+  if (st.loading) return <span className="mut">Checking caption engines…</span>
+  if (!conn.length) return <span className="mut">Connect a speech-to-text key in <a href="#/providers">Providers</a> to time the captions word by word.</span>
+  const go = async () => { setBusy(true); setErr(''); setMsg(''); try { const r = await post(`/projects/${pid}/narration/align`, { provider_id: pid2 }); setMsg(`Aligned ${r.words} words across ${r.aligned_segments} lines with ${r.provider}`); onDone && onDone() } catch (x) { setErr(x.message) } finally { setBusy(false) } }
+  return <span className="row" style={{ gap: 6, alignItems: 'center' }}>
+    <select value={pid2} onChange={(e) => setPid2(e.target.value)}><option value="">Caption engine: Auto ({conn[0].id})</option>{conn.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}</select>
+    <button style={{ background: 'var(--panel2)' }} onClick={go} disabled={busy}>{busy ? 'Aligning…' : 'Align captions to voice'}</button>
+    {msg && <span className="mut">{msg}</span>}{err && <span className="err">{err}</span>}
+  </span>
+}
+
+// The speech-to-text engines and their keys. Kept beside the video-provider keys but parameterized, because
+// these keys only ever time captions.
+function SttKeys({ onSaved }) {
+  const [st, reload] = useAsync(() => get('/stt/providers'), [])
+  const [lang, setLang] = useState(''), [vals, setVals] = useState({}), [busy, setBusy] = useState(false), [msg, setMsg] = useState(''), [err, setErr] = useState('')
+  if (st.loading) return <p className="mut">Loading…</p>
+  if (st.err) return <div className="err">{st.err.message}</div>
+  const { providers, connected } = st.data
+  const saveOne = async (pid) => { const key = (vals[pid] || '').trim(); if (!key) return; setBusy(true); setErr(''); setMsg(''); try { await post(`/stt/providers/${pid}/connect`, { api_key: key, language: lang }); setVals({ ...vals, [pid]: '' }); setMsg(`${pid} key saved`); reload(); onSaved && onSaved() } catch (x) { setErr(x.message) } finally { setBusy(false) } }
+  return <div className="card">
+    <div className="row"><b className="sp">Word-level captions (speech-to-text)</b><span className="mut">{connected.length ? `${connected.length} connected` : 'none connected'}</span></div>
+    <p className="mut" style={{ fontSize: 12 }}>Optional, bring your own key. Connect one engine to time the captions to the voice word by word (and drive the karaoke highlight). Only the project's own narration audio is sent, the remote copy is deleted right after, and the result is cached, so a run stays cheap. With none connected, captions still land on the voice at line level.</p>
+    <label>Language (optional, e.g. en-IN)</label><input value={lang} onChange={(e) => setLang(e.target.value)} placeholder="provider default" style={{ maxWidth: 220 }} />
+    {providers.map((p) => <div key={p.id} className="row" style={{ alignItems: 'center', gap: 8, marginTop: 6 }}>
+      <span className="sp" style={{ minWidth: 250 }}>{p.name}{connected.includes(p.id) && <Pill s="ok">connected</Pill>}{!p.file_stt && <Pill s="warn">no file input</Pill>}</span>
+      <input type="password" autoComplete="off" placeholder={connected.includes(p.id) ? 'replace key' : 'paste key'} value={vals[p.id] || ''} onChange={(e) => setVals({ ...vals, [p.id]: e.target.value })} />
+      <button className="sec" onClick={() => saveOne(p.id)} disabled={busy || !vals[p.id]}>Save</button>
+      {p.key_url && <a href={p.key_url} target="_blank" rel="noreferrer">Get a key</a>}
+      {connected.includes(p.id) && <button className="dng" onClick={async () => { await del(`/stt/providers/${p.id}`); reload() }}>Remove</button>}
+    </div>)}
+    {msg && <div className="mut" style={{ marginTop: 8 }}>{msg}</div>}{err && <div className="err" style={{ marginTop: 8 }}>{err}</div>}
+  </div>
+}
+
 function Auth({ onAuth }) {
   const [mode, setMode] = useState('login'), [f, setF] = useState({ email: '', password: '', name: '' }), [err, setErr] = useState('')
   const go = async (e) => { e.preventDefault(); setErr(''); try { await post('/auth/' + mode, f); onAuth() } catch (x) { setErr(x.message) } }
@@ -38,14 +105,14 @@ function Auth({ onAuth }) {
 
 function Dashboard() {
   const [d] = useAsync(() => Promise.all([get('/dashboard'), get('/projects')]), [])
-  const [prompt, setPrompt] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState('')
+  const [prompt, setPrompt] = useState(''), [style, setStyle] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState('')
   if (d.loading) return <p className="mut">Loading…</p>
   if (d.err) return <div className="err">{d.err.message}</div>
   const [, projects] = d.data
   const makeVideo = async (e) => {
     e.preventDefault(); setBusy(true); setErr('')
     try {
-      const p = await post('/stories', { prompt, target_duration: 32, aspect_ratio: '16:9', resolution: '720p' })
+      const p = await post('/stories', { prompt, target_duration: 32, aspect_ratio: '16:9', resolution: '720p', style })
       location.hash = '/p/' + p.id
     } catch (x) { setErr(x.message); setBusy(false) }
   }
@@ -53,7 +120,8 @@ function Dashboard() {
     <div className="hero">
       <form onSubmit={makeVideo}>
         <textarea className="hero-input" rows={3} required minLength={3} autoFocus value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe your idea…" />
-        <div className="row" style={{ marginTop: 14 }}>
+        <div className="row" style={{ marginTop: 14, alignItems: 'flex-end', gap: 12 }}>
+          <div style={{ flex: 1, maxWidth: 320 }}><StylePicker value={style} onChange={setStyle} /></div>
           <button className="hero-btn" disabled={busy}>{busy ? 'Starting…' : 'Generate'}</button>
         </div>
         {err && <div className="err">{err}</div>}
@@ -85,7 +153,7 @@ function NewProject() {
       <div><label>Aspect ratio</label><select value={f.aspect_ratio} onChange={set('aspect_ratio')}><option>9:16</option><option>16:9</option><option>1:1</option></select></div>
       <div><label>Resolution</label><select value={f.resolution} onChange={set('resolution')}><option>1080p</option><option>720p</option></select></div>
       <div><label>FPS</label><input type="number" min={12} max={60} value={f.fps} onChange={set('fps')} /></div></div>
-      <label>Visual style</label><input value={f.visual_style} onChange={set('visual_style')} />
+      <StylePicker value={f.style} onChange={(v) => setF({ ...f, style: v })} />
       <label>Spend mode</label><select value={f.mode} onChange={set('mode')}><option value="free_only">Free credits only (no paid usage)</option></select>
       <label className="row"><input type="checkbox" style={{ width: 'auto' }} checked={f.require_storyboard_approval} onChange={set('require_storyboard_approval')} /> Review the storyboard before generating</label></div>
     {err && <div className="err">{err}</div>}<button disabled={busy}>{busy ? 'Planning…' : 'Create and plan storyboard'}</button></form>
@@ -128,11 +196,14 @@ function Process({ p, scenes, pid }) {
 function Project({ pid }) {
   const [st, reload] = useAsync(() => Promise.all([get('/projects/' + pid), get(`/projects/${pid}/scenes`), get(`/projects/${pid}/timeline`), get(`/projects/${pid}/handoffs`), get(`/projects/${pid}/manual-tasks`)]), [pid])
   const [tab, setTab] = useState('board'), [err, setErr] = useState(''), [exp, setExp] = useState(null), [msg, setMsg] = useState('')
+  const [voice, setVoice] = useState(''), [burnCaptions, setBurnCaptions] = useState(false), [karaoke, setKaraoke] = useState(false)
   useEffect(() => { const t = setInterval(reload, 3000); return () => clearInterval(t) }, [reload])
   // A finished export shows on the Export tab without pressing Export again.
   useEffect(() => { if (st.data && !exp) { const done = (st.data[0].exports || []).find((e) => e.status === 'DONE'); if (done) setExp(done) } }, [st.data, exp])
   const act = async (fn) => { setErr(''); try { await fn(); reload() } catch (x) { setErr(x.message) } }
-  const doExport = () => act(async () => { const e = await post(`/projects/${pid}/export`, {}); const poll = async () => { const x = await get('/exports/' + e.id); setExp(x); if (!['DONE', 'FAILED'].includes(x.status)) setTimeout(poll, 1500) }; poll() })
+  const addVoice = () => act(async () => { const r = await post(`/projects/${pid}/narration/synthesize`, { voice, speed: 0.98 });
+    setMsg(r.engine === 'kokoro' ? `Voiced ${r.segments} segments with the neural voice (${r.voice}${r.timed_segments ? `, ${r.timed_segments} timed to the voice` : ''})` : `Voiced ${r.segments} segments with the basic voice`) })
+  const doExport = () => act(async () => { const e = await post(`/projects/${pid}/export`, { burn_subtitles: burnCaptions, captions_karaoke: karaoke }); const poll = async () => { const x = await get('/exports/' + e.id); setExp(x); if (!['DONE', 'FAILED'].includes(x.status)) setTimeout(poll, 1500) }; poll() })
   if (st.loading) return <p className="mut">Loading…</p>
   if (st.err) return <div className="err">{st.err.message}</div>
   const [p, scenes, tl, handoffs, manual] = st.data
@@ -148,7 +219,15 @@ function Project({ pid }) {
       {p.status === 'PAUSED' && <button onClick={() => act(() => post(`/projects/${pid}/resume`))}>Resume</button>}
       {['WAITING_FOR_CREDITS', 'WAITING_FOR_PROVIDER', 'FAILED'].includes(p.status) && <button onClick={() => act(() => post(`/projects/${pid}/resume`))}>Retry now</button>}
       {!['COMPLETED', 'CANCELLED'].includes(p.status) && <button className="dng" onClick={() => confirm('Cancel this project?') && act(() => post(`/projects/${pid}/cancel`))}>Cancel</button>}
-      <button style={{ background: 'var(--panel2)' }} title="Free local voice (eSpeak NG). Robotic; upload a recording for a better one." onClick={() => act(async () => { const r = await post(`/projects/${pid}/narration/synthesize`, {}); setMsg(`Voiced ${r.segments} narration segments (${fmt(r.duration)}s, free local robotic voice)`) })}>Add free voice</button>{tl.accepted >= tl.total - 0.05 && <button onClick={doExport}>Export final video</button>}</div>
+      {tl.accepted >= tl.total - 0.05 && <button onClick={doExport}>Export final video</button>}</div>
+    <div className="card"><div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+      <VoicePicker value={voice} onChange={setVoice} />
+      <button style={{ background: 'var(--panel2)' }} onClick={addVoice}>Add voice</button>
+      <AlignCaptions pid={pid} onDone={reload} />
+      <label className="row" style={{ gap: 6 }}><input type="checkbox" style={{ width: 'auto' }} checked={burnCaptions} onChange={(e) => setBurnCaptions(e.target.checked)} /> Burn captions</label>
+      <label className="row" style={{ gap: 6 }}><input type="checkbox" style={{ width: 'auto' }} checked={karaoke} onChange={(e) => setKaraoke(e.target.checked)} disabled={!burnCaptions} /> Highlight spoken words <span className="mut">(word-by-word after you align captions)</span></label>
+      <span className="mut">Captions match the film style; the neural voice already times each line to the speech, and a connected caption engine refines it to the word.</span>
+    </div></div>
     {['WAITING_FOR_CREDITS', 'WAITING_FOR_PROVIDER'].includes(p.status) && <div className="banner">Waiting: no eligible provider has credit. Connect another provider in <a href="#/providers">Providers</a>; generation continues from the same scene automatically.</div>}
     {err && <div className="err">{err}</div>}{msg && <div className="card" style={{ borderColor: "var(--ok, #3a7)" }}>{msg}</div>}
     {(running || ['RETRYING', 'SWITCHING_PROVIDER', 'WAITING_FOR_CREDITS', 'WAITING_FOR_PROVIDER', 'FINAL_VALIDATION'].includes(p.status)) && p.status !== 'MANUAL_ACTION_REQUIRED'
@@ -164,7 +243,7 @@ function Project({ pid }) {
     {tab === 'export' && <div className="card">{!exp ? <p className="mut">Finish all scenes, then press Export final video.</p> : <><Pill s={exp.status} />
       {exp.status === 'DONE' && <><video controls src={`/api/v1/exports/${exp.id}/files/video`} /><div className="row" style={{ marginTop: 10 }}>
         <a className="btn" href={`/api/v1/exports/${exp.id}/files/video`} download>Download MP4</a>
-        {['subtitles', 'report', 'storyboard'].map((k) => <a key={k} className="btn" style={{ background: 'var(--panel2)' }} href={`/api/v1/exports/${exp.id}/files/${k}`}>{k}</a>)}</div></>}
+        {['subtitles', 'captions', 'report', 'storyboard'].map((k) => <a key={k} className="btn" style={{ background: 'var(--panel2)' }} href={`/api/v1/exports/${exp.id}/files/${k}`}>{k}</a>)}</div></>}
       {['QUEUED', 'RUNNING'].includes(exp.status) && <p className="mut">Composing…</p>}
       {exp.status === 'FAILED' && <div className="err">{exp.error}</div>}</>}</div>}</>}
   </>
@@ -234,6 +313,8 @@ function Providers() {
     {led && <div className="card"><h3>Ledger</h3><table><tbody>{led.rows.map((r, i) => <tr key={i}><td>{r.kind || r.entry_type}</td><td>{r.amount}</td><td className="mut">{r.note || r.reason || ''}</td></tr>)}</tbody></table></div>}
     <h2 style={{ marginTop: 18 }}>API keys</h2>
     <BulkKeys onSaved={reload} />
+    <h2 style={{ marginTop: 18 }}>Word-level captions</h2>
+    <SttKeys onSaved={reload} />
     <h2 style={{ marginTop: 18 }}>Catalog</h2>
     {sel && <form className="card" onSubmit={connect}><h3>Connect {sel.name}</h3>
       <label>Label</label><input value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} />
@@ -243,7 +324,7 @@ function Providers() {
       <label>{sel.id === 'hf_space_ltx' ? 'Run budget: how many free clips you allow (required). The real free GPU allowance is small and not readable; the Space refuses calls when it is used up.' : 'Credit balance, if the provider does not report one (optional)'}</label><input type="number" step="any" value={f.balance} onChange={(e) => setF({ ...f, balance: e.target.value })} />
       {sel.is_mock && <><label>MOCK provider: simulated credits (testing only, no real video is generated by mock providers)</label><input type="number" step="any" value={f.init ?? ''} onChange={(e) => setF({ ...f, init: e.target.value })} /></>}
       {err && <div className="err">{err}</div>}<div className="row" style={{ marginTop: 12 }}><button>Verify and connect</button><button type="button" className="sec" onClick={() => setSel(null)}>Cancel</button></div></form>}
-    <div className="grid">{catalog.map((g) => <div className="card" key={g.id}><div className="row"><b className="sp">{g.name}</b>{g.is_mock && <Pill s="warn">MOCK</Pill>}<Pill s={g.implemented ? 'ok' : ''}>{g.implemented ? 'adapter ready' : 'not implemented'}</Pill></div>
+    <div className="grid">{catalog.filter((g) => g.category !== 'transcription').map((g) => <div className="card" key={g.id}><div className="row"><b className="sp">{g.name}</b>{g.is_mock && <Pill s="warn">MOCK</Pill>}<Pill s={g.implemented ? 'ok' : ''}>{g.implemented ? 'adapter ready' : 'not implemented'}</Pill></div>
       <div className="mut">{g.category} · {g.verification}</div><p style={{ fontSize: 12 }} className="mut">{g.notes}</p>
       <div className="row">{g.implemented && <button className="sec" onClick={() => { setSel(g); setErr('') }}>Connect</button>}{g.key_url && <a href={g.key_url} target="_blank" rel="noreferrer">Get a key</a>}{g.docs_url && <a href={g.docs_url} target="_blank" rel="noreferrer">Docs</a>}<a href="#/help">How to get a free key</a></div></div>)}</div></>
 }

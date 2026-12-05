@@ -9,7 +9,8 @@ from . import ffmpeg as fx
 
 
 def compose(*, clips: list[dict[str, Any]], width: int, height: int, fps: int, out_path: Path, audio_path: Path | None,
-            srt_path: Path | None, burn_subtitles: bool, transition: str = "cut", workdir: Path) -> dict[str, Any]:
+            srt_path: Path | None, burn_subtitles: bool, transition: str = "cut", workdir: Path,
+            ass_path: Path | None = None) -> dict[str, Any]:
     """clips: [{path, duration}] in timeline order. Each clip is trimmed (or padded by holding its last frame, which is reported)
     to exactly round(duration*fps) frames so the total is frame accurate."""
     workdir.mkdir(parents=True, exist_ok=True)
@@ -39,7 +40,8 @@ def compose(*, clips: list[dict[str, Any]], width: int, height: int, fps: int, o
     import os
     preset = os.environ.get("VGOH_X264_PRESET", "medium")
     threads = os.environ.get("VGOH_FFMPEG_THREADS")
-    lowmem = os.environ.get("VGOH_COMPOSE_SEGMENTED", "0") == "1" and not (burn_subtitles and srt_path and srt_path.exists())
+    wants_captions = bool(burn_subtitles and ((ass_path and ass_path.exists()) or (srt_path and srt_path.exists())))
+    lowmem = os.environ.get("VGOH_COMPOSE_SEGMENTED", "0") == "1" and not wants_captions
     if lowmem:
         # Memory-lean path: encode each scene to a normalized segment on its own, then stream-copy concat (+ audio mux).
         segs = []
@@ -69,13 +71,19 @@ def compose(*, clips: list[dict[str, Any]], width: int, height: int, fps: int, o
         return {"expected_frames": total_frames, "expected_duration": total_dur, "notes": notes + ["composed segment-by-segment (low-memory mode)"]}
     concat = "".join(f"[v{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=0[vc]"
     last = "vc"
-    if burn_subtitles and srt_path and srt_path.exists():
-        esc = str(srt_path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
-        fparts.append(concat)
-        fparts.append(f"[vc]subtitles='{esc}':force_style='FontSize=18,Outline=2,Alignment=2,MarginV=60'[vs]")
+    fparts.append(concat)
+    ass_ok = bool(ass_path and ass_path.exists())
+    srt_ok = bool(srt_path and srt_path.exists())
+    if burn_subtitles and (ass_ok or srt_ok):
+        # Prefer the styled .ass (it carries the film's caption look). Fall back to the plain .srt with a
+        # readable default. Escape for the filter parser; the graph is read from a script file.
+        sub = str(ass_path if ass_ok else srt_path)
+        esc = sub.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("[", "\\[").replace("]", "\\]").replace(",", "\\,")
+        filt = f"[vc]subtitles=filename='{esc}'"
+        if not ass_ok:
+            filt += ":force_style='FontSize=18,Outline=2,Alignment=2,MarginV=60'"
+        fparts.append(filt + "[vs]")
         last = "vs"
-    else:
-        fparts.append(concat)
     total_dur = total_frames / fps
     cmd = ["ffmpeg", "-y", "-loglevel", "error", *inputs]
     if audio_path:

@@ -118,5 +118,19 @@ class Settings:
     def render_engine_timeout(self) -> float:
         return float(os.environ.get("VGOH_RENDER_ENGINE_TIMEOUT", "900"))
 
+    # --- speech-to-text word alignment (caption timing with the user's own STT key; app/media/stt.py) ---
+    @property
+    def stt_poll_interval(self) -> float:
+        return float(os.environ.get("VGOH_STT_POLL_INTERVAL", "2.0"))
+
+    @property
+    def stt_timeout(self) -> float:
+        return float(os.environ.get("VGOH_STT_TIMEOUT", "1800"))
+
+    @property
+    def stt_delete_after(self) -> bool:
+        """Delete the remote file/transcription after pulling the words (fewer credits, cleaner account)."""
+        return _b("VGOH_STT_DELETE_AFTER", True)
+
 
 settings = Settings()

@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from app.directors import styles as STY
+
 CAMERAS = ["slow push-in, eye level", "smooth side-tracking shot", "static medium shot", "gentle low-angle shot",
            "slow pan following the action", "wide establishing shot", "over-the-shoulder medium shot", "close-up, shallow depth of field"]
 
@@ -148,8 +150,9 @@ def plan_heuristic(brief: dict[str, Any], characters: list[dict[str, Any]]) -> d
         arc = ["Opening: introduce the world and the characters", "Setup: show what the characters want", "Build: the first attempt",
                "Complication: something gets in the way", "Turning point: a new idea", "Payoff: the idea works", "Resolution: the result", "Closing: call to action or takeaway"]
         scene_texts = [(beats[i] if i < len(beats) else f"{arc[min(i, len(arc) - 1)]}. {concept}") for i in range(n)]
-    style = brief.get("visual_style") or "clean illustrated animation"
-    pal = style_palette(style)
+    st = STY.resolve(brief.get("style") or brief.get("visual_style"))
+    style = st["en"]
+    pal = dict(st["palette"])
     names = [c["name"] for c in characters]
     char_desc = "; ".join(f"{c['name']}: {c.get('profile', {}).get('appearance', 'consistent design')}" for c in characters)
     idea = analyze_idea(concept)
@@ -180,7 +183,8 @@ def plan_heuristic(brief: dict[str, Any], characters: list[dict[str, Any]]) -> d
         })
         t += d
     return {"director": "heuristic-v2", "title": brief.get("title"), "story": concept, "scenes": scenes,
-            "style_bible": {"style": style, "palette": pal, "lighting": lighting, "camera_language": [s["camera"] for s in scenes][:3],
+            "style_bible": {"style": style, "slug": st["slug"], "program": st["program"], "texture": st["texture"], "upper": st["upper"],
+                            "palette": pal, "lighting": lighting, "camera_language": [s["camera"] for s in scenes][:3],
                             "negative": "extra limbs, flicker, watermark, unreadable text", "audience": brief.get("audience")},
             "audio_timeline": {"strategy": brief.get("audio_strategy", "external_master_narration"), "total_seconds": total},
             "total_seconds": round(sum(durs), 6)}
@@ -227,8 +231,13 @@ async def plan_with_llm(cfg: dict[str, Any], api_key: str | None, brief: dict[st
         s.setdefault("acceptance", {"min_overall": 60})
         t += float(s.get("duration", 0))
     validate_plan(plan, float(brief["target_duration"]))
-    plan.setdefault("style_bible", {"style": brief.get("visual_style"), "palette": style_palette(brief.get("visual_style", ""))})
-    plan["style_bible"].setdefault("palette", style_palette(brief.get("visual_style", "")))
+    st = STY.resolve(brief.get("style") or brief.get("visual_style"))
+    plan.setdefault("style_bible", {"style": st["en"], "palette": dict(st["palette"])})
+    plan["style_bible"]["slug"] = st["slug"]
+    plan["style_bible"]["program"] = st["program"]
+    plan["style_bible"]["texture"] = st["texture"]
+    plan["style_bible"]["upper"] = st["upper"]
+    plan["style_bible"].setdefault("palette", dict(st["palette"]))
     plan["director"] = "llm:" + str(cfg.get("model", "default"))
     plan["total_seconds"] = round(t, 6)
     return plan

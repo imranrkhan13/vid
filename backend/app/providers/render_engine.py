@@ -41,16 +41,46 @@ def scene_seed(project_id: str, scene_id: str) -> int:
     return int(hashlib.sha256(f"{project_id}:{scene_id}".encode()).hexdigest(), 16) % 2_000_000_000
 
 
+def _heading(description: str, scene_index: int) -> str:
+    """A short on-screen title for a scene.
+
+    The storyboard's scene ``title`` is the director's full beat sentence, which reads badly drawn as a
+    heading. Pull out the film's own subject (the trailing sentence the director appends) for the opening
+    title card, and otherwise use the late beat's chapter label ("Opening", "Setup", "Turning point"), or the
+    beat's first short clause. Returns "" when there is nothing to show.
+    """
+    text = (description or "").strip()
+    if not text:
+        return ""
+    body, sep, tail = text.rpartition(". ")
+    if sep and 2 <= len(tail) <= 48 and scene_index == 0:      # the subject sentence -> the film's title card
+        return tail.strip().rstrip(". ")
+    head = text.split(":", 1)[0].strip()
+    if head and head != text and len(head) <= 24:              # an arc label -> a chapter marker
+        return head
+    first = text
+    for ch in ",;:":
+        first = first.split(ch, 1)[0]
+    first = first.split(".", 1)[0].strip()
+    if len(first) > 44:
+        first = first[:44].rsplit(" ", 1)[0].strip()
+    return first
+
+
 def scene_payload(project_id: str, scene_id: str, scene_index: int, handoff: dict[str, Any], request: GenerationRequest) -> dict[str, Any]:
     """Turn the harness handoff (storyboard scene + style + characters) into the generator's input."""
     style = handoff.get("style", {}) or {}
     return {
         "scene_index": scene_index,
+        "name": scene_id,
         "duration": request.duration,
         "fps": request.fps,
         "seed": scene_seed(project_id, scene_id),
-        "title": handoff.get("scene_title") or "",
+        "title": _heading(handoff.get("scene_description") or handoff.get("scene_title") or "", scene_index),
         "style": style.get("style") or "",
+        "program": style.get("program") or "flat",
+        "texture": style.get("texture") or "grain",
+        "upper": bool(style.get("upper")),
         "mood": handoff.get("emotion") or style.get("lighting") or "",
         "motion": handoff.get("motion") or "",
         "palette": style.get("palette") or {},

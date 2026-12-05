@@ -231,6 +231,7 @@ class ProjectIn(BaseModel):
     resolution: str = "1080p"       # 720p | 1080p
     fps: int = Field(30, ge=12, le=60)
     visual_style: str = "soft colorful 3D educational animation"
+    style: str = ""                 # a slug/name from GET /styles (e.g. "watercolor", "swiss-motion"); empty = the default look
     audience: str = ""
     project_type: str = ""
     camera_notes: str = ""
@@ -416,6 +417,7 @@ class StoryIn(BaseModel):
     resolution: str = "720p"
     fps: int = Field(30, ge=12, le=60)
     visual_style: str = "soft colorful 3D educational animation"
+    style: str = ""                 # a slug/name from GET /styles; empty = the default look
     scene_count: int | None = Field(None, ge=1, le=60)
     mode: str = "free_only"
     paid_budget: float = Field(0, ge=0)
@@ -475,7 +477,7 @@ async def create_story(body: StoryIn, user: User = Depends(A.current_user), db: 
     providers = await _ensure_free_providers(db, user, body.free_run_budget)
     title = body.title.strip() or (body.prompt[:60] + ("…" if len(body.prompt) > 60 else ""))
     pin = ProjectIn(title=title, concept=body.prompt, script="", narration="", target_duration=body.target_duration,
-                    aspect_ratio=body.aspect_ratio, resolution=body.resolution, fps=body.fps, visual_style=body.visual_style,
+                    aspect_ratio=body.aspect_ratio, resolution=body.resolution, fps=body.fps, visual_style=body.visual_style, style=body.style,
                     audience="", project_type="", camera_notes="", character_ids=[], scene_count=body.scene_count,
                     mode=body.mode, paid_budget=body.paid_budget, require_no_watermark=False, require_commercial=False,
                     require_storyboard_approval=False, burn_subtitles=body.burn_subtitles, transition=body.transition)
@@ -487,6 +489,18 @@ async def create_story(body: StoryIn, user: User = Depends(A.current_user), db: 
     started = generate(pid, user, db)
     E.emit(db, pid, "story_started", f"one-shot story started on: {', '.join(providers) or 'no free provider available'}")
     return {**started, "providers_connected": providers}
+
+
+@router.get("/styles")
+def list_styles():
+    """The look catalog the render engine draws in.
+
+    Pass a `style` (slug or name, e.g. "watercolor" or "Swiss Motion") when creating or one-shotting a
+    project; the chosen style sets the palette, program, texture and type treatment of every scene. An
+    empty or unknown value uses the default look.
+    """
+    from app.directors import styles as STY
+    return {"styles": STY.list_styles(), "default": STY.default_style()["slug"]}
 
 
 @router.post("/projects/{pid}/pause")
@@ -787,14 +801,146 @@ async def upload_audio(pid: str, req: Request, filename: str = "narration.wav", 
     return {"id": t.id, "duration": info["duration"], "warning": warn}
 
 
+def _apply_measured(rows: list, measured: list[float], target_duration: float) -> None:
+    """Time each narration segment to its measured spoken length (captions land on the voice).
+
+    A line runs from its start for its spoken length, shown at least 0.6s and never past the next line's
+    start (so captions do not overlap).
+    """
+    for i, r in enumerate(rows):
+        if i >= len(measured):
+            return
+        spoken = float(measured[i] or 0.0)
+        if spoken <= 0.05:
+            continue
+        nxt = float(rows[i + 1].start_time) if i + 1 < len(rows) else float(target_duration)
+        avail = max(0.4, nxt - float(r.start_time))
+        r.spoken_seconds = round(spoken, 3)
+        r.end_time = round(min(float(target_duration), float(r.start_time) + min(max(spoken, 0.6), avail)), 3)
+        r.alignment = "kokoro_measured"
+
+
+@router.get("/voices")
+def list_voices():
+    """The offline neural voices the free voice can use. Empty `voice` on synthesize picks one from the style."""
+    from app.media import kokoro
+    return {"voices": kokoro.list_voices(), "default": kokoro.DEFAULT_VOICE, "available": kokoro.available()}
+
+
+# ---------------------------------------------------------- word-level captions (speech-to-text, BYO key)
+class SttConnect(BaseModel):
+    api_key: str = Field(min_length=1, max_length=4000)
+    label: str = Field("default", min_length=1, max_length=80)
+    language: str = Field("", max_length=20)     # e.g. en, en-IN, hi-IN; empty = the provider default
+
+
+class SttKeys(BaseModel):
+    """Enter several speech-to-text keys at once; each is matched to its provider by the key's own prefix."""
+    keys: list[str] = Field(default_factory=list)
+    label: str = Field("default", min_length=1, max_length=80)
+    language: str = ""
+
+
+async def _connect_stt(db: Session, user: User, provider_id: str, *, label: str, secret: str, config: dict) -> tuple[ProviderCredential, dict]:
+    from app.media import stt
+    if stt.provider_info(provider_id) is None:
+        raise HTTPException(404, "unknown speech-to-text provider")
+    if db.query(ProviderCredential).filter_by(user_id=user.id, provider_id=provider_id, label=label).first():
+        raise HTTPException(409, "a connection with this label exists; delete it first or use another label")
+    secret = (secret or "").strip()
+    if not secret:
+        raise HTTPException(422, "an API key is required")
+    probed = await stt.probe(provider_id, secret, config)
+    if not probed.get("ok"):
+        raise HTTPException(422, f"could not verify the key: {probed.get('detail')}")
+    cred = ProviderCredential(user_id=user.id, provider_id=provider_id, label=label, config=config)
+    db.add(cred)
+    db.flush()
+    cred.secret_enc = encrypt_secret(secret, f"{user.id}|{provider_id}|{cred.id}")
+    cred.secret_hint = "…" + secret[-4:] if len(secret) >= 12 else "set"
+    db.commit()
+    audit(db, user, "stt_connect", provider_id)
+    return cred, probed
+
+
+def _stt_status(db: Session, user: User) -> dict[str, Any]:
+    from app.media import stt
+    conns = {c.provider_id: c for c in db.query(ProviderCredential).filter_by(user_id=user.id).all() if stt.is_stt(c.provider_id)}
+    rows = []
+    for p in stt.list_providers():
+        c = conns.get(p["id"])
+        rows.append({**p, "has_key": bool(c and c.secret_enc), "label": (c.label if c else None),
+                     "language": ((c.config or {}).get("language", "") if c else ""),
+                     "secret_hint": (c.secret_hint if c else None)})
+    return {"default": stt.default_provider(), "providers": rows,
+            "connected": [pid for pid, c in conns.items() if c.secret_enc]}
+
+
+@router.get("/stt/providers")
+def stt_providers(user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
+    """Speech-to-text engines for word-level caption timing, and which ones this user has a key for."""
+    return _stt_status(db, user)
+
+
+@router.post("/stt/providers/{provider_id}/connect")
+async def stt_connect(provider_id: str, body: SttConnect, req: Request, user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
+    """Store one speech-to-text key after a free check. The key is encrypted and never returned."""
+    cfg = {"language": body.language} if body.language else {}
+    cred, probed = await _connect_stt(db, user, provider_id, label=body.label, secret=body.api_key, config=cfg)
+    return {"provider_id": provider_id, "label": cred.label, "has_key": True, "health": probed}
+
+
+@router.put("/stt/keys")
+async def stt_set_keys(body: SttKeys, req: Request, user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
+    """Store several speech-to-text keys in one call. Each key is routed to its provider by its prefix
+    (`pp_` -> Particle, `aircaps_sk_` -> AirCaps); anything else is checked against every engine and kept
+    where the provider accepts it, so a paste does not need to know which engine a key belongs to."""
+    from app.media import stt
+    cfg = {"language": body.language} if body.language else {}
+    stored, failed = [], []
+    for raw in body.keys:
+        key = (raw or "").strip()
+        if not key:
+            continue
+        candidates = [p["id"] for p in stt.list_providers() if p.get("key_prefix") and key.startswith(p["key_prefix"])] or stt.provider_ids()
+        placed = False
+        last = "no engine accepted the key"
+        for pid in candidates:
+            try:
+                await _connect_stt(db, user, pid, label=body.label, secret=key, config=cfg)
+                stored.append(pid); placed = True; break
+            except HTTPException as e:
+                last = str(e.detail)
+        if not placed:
+            failed.append({"key_hint": (key[:6] + "…") if len(key) > 8 else "…", "error": last})
+    audit(db, user, "stt_keys", ",".join(stored))
+    return {"stored": stored, "failed": failed}
+
+
+@router.delete("/stt/providers/{provider_id}")
+def stt_delete(provider_id: str, req: Request, user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
+    from app.media import stt
+    if stt.provider_info(provider_id) is None:
+        raise HTTPException(404, "unknown speech-to-text provider")
+    creds = db.query(ProviderCredential).filter_by(user_id=user.id, provider_id=provider_id).all()
+    for c in creds:
+        db.delete(c)
+    db.commit()
+    audit(db, user, "stt_delete", provider_id, req)
+    return {"provider_id": provider_id, "removed": len(creds)}
+
+
 @router.post("/projects/{pid}/narration/synthesize")
-def synthesize_narration(pid: str, voice: str = "neural", user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
+def synthesize_narration(pid: str, body: SynthRequest | None = None, user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
     """Free local voice, speaking each narration segment at its start time and storing it as the master narration.
 
-    voice=neural (default): the render-engine's offline Kokoro voice (real, natural) when it is installed;
-    voice=basic: the eSpeak NG baseline (robotic). Falls back to eSpeak when Kokoro is unavailable and the
-    caller did not insist on it, so the button always works.
+    voice="":     pick the neural voice from the film's style (default).
+    voice="basic": the eSpeak NG baseline (robotic).
+    voice=<id>:   a specific offline neural voice (see GET /voices).
+    Falls back to eSpeak when the neural voice is unavailable, so the button always works.
     """
+    body = body or SynthRequest()
+    voice, speed = body.voice, body.speed
     from app.media import tts, kokoro
     p = project_of(db, user, pid)
     rows = db.query(NarrationSegment).filter_by(project_id=p.id).order_by(NarrationSegment.idx).all()
@@ -804,23 +950,30 @@ def synthesize_narration(pid: str, voice: str = "neural", user: User = Depends(A
     rows = [r for r in rows if (r.text or "").strip()]
     if not rows:
         raise HTTPException(422, "no narration text to speak; add a script first")
-    use_neural = voice != "basic" and kokoro.available()
+    style_prof = db.get(StyleProfile, (p.id, p.style_version))
+    program = ((style_prof.data if style_prof else {}) or {}).get("program")
+    want_basic = voice in ("basic",)
+    voice_id = kokoro.default_voice(program) if voice in ("", "auto", "neural") else voice
+    use_neural = not want_basic and kokoro.available()
     if use_neural:
         segs = [{"text": r.text, "start_time": r.start_time} for r in rows]
         dest = project_dir(user.id, p.id) / "audio" / "kokoro_narration.wav"
         try:
-            meta = kokoro.synthesize(segs, p.target_duration, dest, workdir=project_dir(user.id, p.id) / "audio" / "kokoro_work")
+            meta = kokoro.synthesize(segs, p.target_duration, dest, voice=voice_id, speed=speed,
+                                     workdir=project_dir(user.id, p.id) / "audio" / "kokoro_work")
         except Exception as e:  # noqa: BLE001 - never leave the button dead: fall back to eSpeak
             use_neural = False
             E.emit(db, p.id, "audio", f"neural voice unavailable, used the eSpeak baseline instead: {str(e)[:200]}")
         else:
             persist_file(dest)
+            _apply_measured(rows, meta.get("measured") or [], p.target_duration)
             t = AudioTrack(project_id=p.id, kind="master_narration", path=str(dest), duration=p.target_duration,
                            meta={**meta, "filename": "kokoro_narration.wav", "source": "kokoro (offline neural voice, free)"})
             db.add(t)
             db.commit()
-            E.emit(db, p.id, "audio", f"narration voiced with the free neural voice (Kokoro, {len(rows)} segments, {p.target_duration:.1f}s)")
-            return {"id": t.id, "duration": p.target_duration, "segments": len(rows), "engine": "kokoro", "voice": meta.get("voice")}
+            timed = sum(1 for r in rows if r.alignment == "kokoro_measured")
+            E.emit(db, p.id, "audio", f"narration voiced with the free neural voice (Kokoro {meta.get('voice')}, {len(rows)} segments, {timed} timed to the voice)")
+            return {"id": t.id, "duration": p.target_duration, "segments": len(rows), "engine": "kokoro", "voice": meta.get("voice"), "timed_segments": timed}
     if not tts.available():
         raise HTTPException(503, "local text-to-speech is not available on this server")
     tmp = project_dir(user.id, p.id) / "audio" / "tts_parts"
@@ -850,6 +1003,82 @@ def synthesize_narration(pid: str, voice: str = "neural", user: User = Depends(A
     return {"id": t.id, "duration": info["duration"], "segments": len(rows), "engine": "espeak-ng"}
 
 
+class AlignRequest(BaseModel):
+    provider_id: str = ""       # empty = first connected speech-to-text provider in preference order
+    language: str = ""          # empty = the language saved on the connection, else English
+
+
+class SynthRequest(BaseModel):
+    voice: str = ""             # "" = the film style picks the voice; "basic" = eSpeak; else a voice id (GET /voices)
+    speed: float = 0.98
+
+
+def _stt_cred(db: Session, user: User, provider_id: str = "") -> tuple[ProviderCredential | None, str]:
+    """The speech-to-text connection to use: the named one, else the first connected file-capable engine."""
+    from app.media import stt
+    creds = {c.provider_id: c for c in db.query(ProviderCredential)
+             .filter_by(user_id=user.id, enabled=True).all() if stt.is_stt(c.provider_id)}
+    if provider_id:
+        return creds.get(provider_id), provider_id
+    for pid in stt.provider_ids():
+        if stt.provider_info(pid).get("file_stt") and pid in creds:
+            return creds[pid], pid
+    return None, ""
+
+
+@router.post("/projects/{pid}/narration/align")
+async def align_narration(pid: str, body: AlignRequest | None = None, req: Request = None, user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
+    """Time the captions to the voice word by word, using the user's own speech-to-text key.
+
+    Sends the finished narration audio to the chosen engine, reads back every word's start/end, and snaps each
+    narration line onto the first and last word actually spoken. The written text is left as authored. Only the
+    project's own master narration is sent (never the video), and the remote file/job is deleted afterwards, so
+    the call stays small and repeat runs do not re-bill. Falls back with a clear message when nothing is connected.
+    """
+    from app.media import stt
+    from app.core.security import decrypt_secret
+    p = project_of(db, user, pid)
+    rows = db.query(NarrationSegment).filter_by(project_id=p.id).order_by(NarrationSegment.idx).all()
+    rows = [r for r in rows if (r.text or "").strip()]
+    if not rows:
+        raise HTTPException(422, "no narration text to align; add a script first")
+    audio = db.query(AudioTrack).filter_by(project_id=p.id, kind="master_narration").order_by(AudioTrack.created_at.desc()).first()
+    if audio is None:
+        raise HTTPException(422, "synthesize or upload the narration voice first, then align the captions to it")
+    cred, provider_id = _stt_cred(db, user, (body.provider_id if body else "") or "")
+    if cred is None:
+        raise HTTPException(422, "connect a speech-to-text provider first (Providers -> word-level captions)")
+    info = stt.provider_info(provider_id) or {}
+    if not info.get("file_stt"):
+        raise HTTPException(422, f"{info.get('name', provider_id)} does not transcribe a file you supply, so it cannot time captions")
+    restore_file(audio.path)
+    secret = decrypt_secret(cred.secret_enc, f"{cred.user_id}|{cred.provider_id}|{cred.id}")
+    cfg = {**(cred.config or {}),
+           "language": (body.language if body else "") or (cred.config or {}).get("language", ""),
+           "poll_interval_s": settings.stt_poll_interval, "timeout_s": settings.stt_timeout,
+           "delete_after": settings.stt_delete_after}
+    try:
+        words = await stt.align_words(provider_id, secret, Path(audio.path), cfg)
+    except ProviderError as e:
+        raise HTTPException(502, f"speech-to-text failed: {e.code}: {e.message}")
+    n = stt.apply_alignment(rows, words)
+    db.commit()
+    E.emit(db, p.id, "alignment", f"captions aligned to the voice with {provider_id}: {len(words)} words timed across {n} lines")
+    return {"provider": provider_id, "words": len(words), "aligned_segments": n,
+            "segments": [{"idx": r.idx, "text": r.text, "start_time": r.start_time, "end_time": r.end_time,
+                          "alignment": r.alignment, "words": len(r.words or [])} for r in rows]}
+
+
+@router.get("/projects/{pid}/narration")
+def get_narration(pid: str, user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
+    """The narration lines with their timing and alignment (user_supplied / kokoro_measured / stt_aligned)."""
+    p = project_of(db, user, pid)
+    rows = db.query(NarrationSegment).filter_by(project_id=p.id).order_by(NarrationSegment.idx).all()
+    return [{"idx": r.idx, "text": r.text, "start_time": r.start_time, "end_time": r.end_time,
+             "alignment": r.alignment, "spoken_seconds": r.spoken_seconds,
+             "words": len(r.words) if r.words else 0} for r in rows]
+
+
 @router.put("/projects/{pid}/narration")
 def set_narration(pid: str, body: dict[str, Any], user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
     p = project_of(db, user, pid)
@@ -864,7 +1093,8 @@ def set_narration(pid: str, body: dict[str, Any], user: User = Depends(A.current
     if not segs:
         E.ensure_narration(db, p, db.query(VideoScene).filter_by(project_id=p.id).order_by(VideoScene.idx).all())
     rows = db.query(NarrationSegment).filter_by(project_id=p.id).order_by(NarrationSegment.idx).all()
-    return [{"idx": r.idx, "text": r.text, "start_time": r.start_time, "end_time": r.end_time, "alignment": r.alignment} for r in rows]
+    return [{"idx": r.idx, "text": r.text, "start_time": r.start_time, "end_time": r.end_time,
+             "alignment": r.alignment, "spoken_seconds": r.spoken_seconds, "words": r.words} for r in rows]
 
 
 # ------------------------------------------------------------------ export
@@ -873,7 +1103,9 @@ def export(pid: str, body: dict[str, Any] | None = None, user: User = Depends(A.
     p = project_of(db, user, pid)
     if db.query(VideoScene).filter(VideoScene.project_id == p.id, VideoScene.status != "ACCEPTED").count():
         raise HTTPException(409, "all scenes must be accepted before export")
-    o = {"burn_subtitles": bool((body or {}).get("burn_subtitles", False)), "transition": (body or {}).get("transition", "cut")}
+    o = {"burn_subtitles": bool((body or {}).get("burn_subtitles", False)),
+         "captions_karaoke": bool((body or {}).get("captions_karaoke", False)) and bool((body or {}).get("burn_subtitles", False)),
+         "transition": (body or {}).get("transition", "cut")}
     if o["transition"] not in ("cut", "fade"):
         raise HTTPException(422, "transition must be cut or fade")
     ex = ExportJob(user_id=user.id, project_id=p.id, status="QUEUED", options=o)
@@ -892,13 +1124,16 @@ def get_export(eid: str, user: User = Depends(A.current_user), db: Session = Dep
 def export_file(eid: str, kind: str, user: User = Depends(A.current_user), db: Session = Depends(A.get_db)):
     e = A.owned(db, ExportJob, eid, user)
     path = (e.files or {}).get(kind)
-    restore_file(path)
     if not path or not Path(path).exists():
         raise HTTPException(404, "file not available")
+    restore_file(path)
     from app.storage.local import resolve_inside
     p = resolve_inside(path)
-    mt = {"video": "video/mp4", "subtitles": "application/x-subrip", "report": "application/json", "storyboard": "application/json"}[kind]
-    return FileResponse(p, media_type=mt, filename={"video": "video.mp4", "subtitles": "subtitles.srt", "report": "report.json", "storyboard": "storyboard.json"}[kind])
+    types = {"video": "video/mp4", "subtitles": "application/x-subrip", "captions": "text/x-ssa", "report": "application/json", "storyboard": "application/json"}
+    names = {"video": "video.mp4", "subtitles": "subtitles.srt", "captions": "captions.ass", "report": "report.json", "storyboard": "storyboard.json"}
+    if kind not in types:
+        raise HTTPException(404, "unknown file")
+    return FileResponse(p, media_type=types[kind], filename=names[kind])
 
 
 @router.get("/media/{artifact_id}")
@@ -1040,10 +1275,12 @@ class KeyStatus(BaseModel):
     requires_key: bool
     has_key: bool
     label: str | None = None
+    speech_to_text: bool = False
 
 
 def _key_status(db: Session, user: User) -> list[KeyStatus]:
     """Every provider with whether this user has a key. Values are never included."""
+    from app.media import stt
     cat = db.query(GenerationProvider).order_by(GenerationProvider.category, GenerationProvider.name).all()
     conns: dict[str, ProviderCredential] = {}
     for c in db.query(ProviderCredential).filter_by(user_id=user.id).all():
@@ -1052,9 +1289,10 @@ def _key_status(db: Session, user: User) -> list[KeyStatus]:
     for g in cat:
         c = conns.get(g.id)
         free = g.category == "mock" or g.id == "manual"
+        is_stt = stt.is_stt(g.id)
         rows.append(KeyStatus(provider_id=g.id, name=g.name, category=g.category, implemented=g.implemented,
-                              is_mock=g.category == "mock", requires_key=not free,
-                              has_key=bool(c and c.secret_enc), label=(c.label if c else None)))
+                              is_mock=g.category == "mock", requires_key=not free and not is_stt,
+                              has_key=bool(c and c.secret_enc), label=(c.label if c else None), speech_to_text=is_stt))
     return rows
 
 

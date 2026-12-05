@@ -615,6 +615,15 @@ async def process_export(export_id: str):
         out_dir.mkdir(parents=True, exist_ok=True)
         srt = out_dir / "subtitles.srt"
         srt.write_text(to_srt(segs))
+        # A styled .ass from the film's own style (caption look, not the one default). Timing follows the
+        # narration segments, which the neural voice times to the voice (spoken_seconds).
+        from app.media.captions import build_ass, style_spec
+        style_prof = db.get(StyleProfile, (p.id, p.style_version))
+        sdata = (style_prof.data if style_prof else {}) or {}
+        opts = ex.options or {}
+        cspec = style_spec(sdata.get("program") or "flat", sdata.get("palette") or {}, p.width, uppercase=bool(sdata.get("upper")))
+        ass = out_dir / "captions.ass"
+        ass.write_text(build_ass(segs, width=p.width, height=p.height, style=cspec, title=p.title, karaoke=bool(opts.get("captions_karaoke"))), encoding="utf-8")
         clips = []
         for s in scenes:
             a = db.get(GenerationArtifact, s.accepted_artifact_id)
@@ -623,9 +632,8 @@ async def process_export(export_id: str):
         mp4 = out_dir / "final.mp4"
         if audio:
             restore_file(audio.path)
-        opts = ex.options or {}
         cres = await asyncio.to_thread(compose, clips=clips, width=p.width, height=p.height, fps=p.fps, out_path=mp4, audio_path=Path(audio.path) if audio else None,
-                                       srt_path=srt, burn_subtitles=bool(opts.get("burn_subtitles")), transition=opts.get("transition", "cut"), workdir=out_dir / "work")
+                                       srt_path=srt, ass_path=ass, burn_subtitles=bool(opts.get("burn_subtitles")), transition=opts.get("transition", "cut"), workdir=out_dir / "work")
         if (opts.get("auto")):
             set_project(db, p, "FINAL_VALIDATION")
         val = await asyncio.to_thread(validate_output, mp4, width=p.width, height=p.height, fps=p.fps, target_duration=p.target_duration, expect_audio=audio is not None)
@@ -634,9 +642,9 @@ async def process_export(export_id: str):
         sb = [{"idx": s.idx, "title": s.title, "description": s.description, "prompt": s.prompt, "duration": s.duration, "start": s.start_time, "camera": s.camera,
                "narration": s.narration, "characters": s.characters} for s in scenes]
         (out_dir / "storyboard.json").write_text(json.dumps(sb, indent=2))
-        for _f in (mp4, srt, out_dir / "report.json", out_dir / "storyboard.json"):
+        for _f in (mp4, srt, ass, out_dir / "report.json", out_dir / "storyboard.json"):
             await asyncio.to_thread(persist_file, _f)
-        ex.files = {"video": str(mp4), "subtitles": str(srt), "report": str(out_dir / "report.json"), "storyboard": str(out_dir / "storyboard.json")}
+        ex.files = {"video": str(mp4), "subtitles": str(srt), "captions": str(ass), "report": str(out_dir / "report.json"), "storyboard": str(out_dir / "storyboard.json")}
         ex.report = {"validation": val, "notes": cres["notes"]}
         if val["ok"]:
             ex.status = "DONE"

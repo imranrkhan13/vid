@@ -21,4 +21,28 @@ CATALOG: list[dict] = [
          host_family="huggingface", docs_url="https://huggingface.co/docs/inference-providers/main/pricing",
          key_url="https://huggingface.co/settings/tokens",
          notes="Free accounts have no included Inference Providers credits; PRO gets $2/month, otherwise pay-as-you-go. Not a free route."),
+    # Speech-to-text (word alignment for captions). Listed in the catalog so their keys can be entered in one
+    # place; they are not video providers, so implemented=False and the router skips them. The working flow
+    # lives in app/media/stt.py.
+    dict(id="soniox", name="Soniox (speech-to-text)", category="transcription", implemented=False, verification="docs-only",
+         host_family="soniox", docs_url="https://docs.soniox.com/stt/async/async-transcription", key_url="https://console.soniox.com/",
+         notes="Async word-level transcription; priced by audio tokens actually used. Times captions (app/media/stt.py)."),
+    dict(id="sarvam", name="Sarvam AI Saaras (speech-to-text)", category="transcription", implemented=False, verification="docs-only",
+         host_family="sarvam", docs_url="https://docs.sarvam.ai/api-reference-docs/endpoints/speech-to-text", key_url="https://dashboard.sarvam.ai/",
+         notes="Word timestamps come inline in one REST call; strong on Indic and code-mixed speech. Times captions."),
+    dict(id="gradium", name="Gradium (speech-to-text)", category="transcription", implemented=False, verification="docs-only",
+         host_family="gradium", docs_url="https://docs.gradium.ai/guides/speech-to-text-rest", key_url="https://gradium.ai/api",
+         notes="Streams the transcript back as newline-delimited JSON; credits shared with its TTS. Times captions."),
+    dict(id="sonix", name="Sonix (speech-to-text)", category="transcription", implemented=False, verification="docs-only",
+         host_family="sonix", docs_url="https://sonix.ai/docs/api", key_url="https://sonix.ai/",
+         notes="Batch transcription billed per minute with word timings and speaker labels. Opt-in for caption timing."),
+    dict(id="aircaps", name="AirCaps A5S (speech-to-text)", category="transcription", implemented=False, verification="docs-only",
+         host_family="aircaps", docs_url="https://aircaps.ai/docs/quickstart", key_url="https://console.aircaps.ai/api-keys",
+         notes="One-request transcription with accurate word timestamps when asked for them. Opt-in for caption timing."),
+    dict(id="bolna", name="Bolna (voice agents)", category="transcription", implemented=False, verification="docs-only",
+         host_family="bolna", docs_url="https://www.bolna.ai/docs/api-reference/introduction", key_url="https://platform.bolna.ai/",
+         notes="Voice-agent telephony: it places/answers calls and returns the call transcript; it does not transcribe a file you bring."),
+    dict(id="particle", name="Particle (podcast intelligence)", category="transcription", implemented=False, verification="docs-only",
+         host_family="particle", docs_url="https://docs.particle.pro/api-reference/introduction", key_url="https://platform.particle.pro/tokens",
+         notes="Transcripts of podcast episodes already in its catalog (plus search/word reads); it does not transcribe a file you bring."),
 ]

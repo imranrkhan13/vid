@@ -343,7 +343,9 @@ class NarrationSegment(Base):
     text: Mapped[str] = mapped_column(Text)
     start_time: Mapped[float] = mapped_column(Float)
     end_time: Mapped[float] = mapped_column(Float)
-    alignment: Mapped[str] = mapped_column(String(40))  # user_supplied | even_split | forced_alignment
+    spoken_seconds: Mapped[float | None] = mapped_column(Float)  # measured spoken length, when the voice reported it
+    words: Mapped[list[Any] | None] = mapped_column(JSON)  # per-word timings [{text,start,end}] when a speech-to-text engine measured them
+    alignment: Mapped[str] = mapped_column(String(40))  # user_supplied | even_split | kokoro_measured | stt_aligned
 
 
 class MediaTimeline(Base):
