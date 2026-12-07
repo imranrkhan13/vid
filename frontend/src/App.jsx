@@ -20,51 +20,41 @@ function useAsync(fn, deps) {
   return [st, run]
 }
 
-// The film's look. Empty value = the app picks (its default style). The list comes from the server catalog.
 function StylePicker({ value, onChange }) {
   const [st] = useAsync(() => get('/styles'), [])
   const styles = st.data?.styles || []
   const cats = [...new Set(styles.map((s) => s.category))]
-  return <>
-    <label>Style</label>
-    <select value={value} onChange={(e) => onChange(e.target.value)} disabled={st.loading}>
-      <option value="">{st.loading ? 'Loading styles…' : 'Auto — let the app choose'}</option>
-      {cats.map((c) => <optgroup key={c} label={c}>{styles.filter((s) => s.category === c).map((s) => <option key={s.slug} value={s.slug}>{s.en} · {s.cn}</option>)}</optgroup>)}
-    </select>
-  </>
+  return <select value={value} onChange={(e) => onChange(e.target.value)} disabled={st.loading} aria-label="Style">
+    <option value="">{st.loading ? 'Loading styles…' : 'Style: auto'}</option>
+    {cats.map((c) => <optgroup key={c} label={c}>{styles.filter((s) => s.category === c).map((s) => <option key={s.slug} value={s.slug}>{s.en}</option>)}</optgroup>)}
+  </select>
 }
 
-// The narration voice. "Auto" lets the app pick one to match the film's style; "basic" is the robotic
-// eSpeak fallback. The neural voices come from GET /voices.
 function VoicePicker({ value, onChange }) {
   const [st] = useAsync(() => get('/voices'), [])
   const vs = st.data?.voices || []
   const accents = [...new Set(vs.map((v) => v.accent))]
-  return <select value={value} onChange={(e) => onChange(e.target.value)} disabled={st.loading}
-    title="Offline neural voice (Kokoro). Auto matches the film style; Basic is a robotic fallback.">
-    <option value="">{st.loading ? 'Loading voices…' : 'Voice: Auto — match the style'}</option>
-    {accents.map((a) => <optgroup key={a} label={a}>{vs.filter((v) => v.accent === a).map((v) => <option key={v.id} value={v.id}>{v.name} · {v.gender} · {v.feel}</option>)}</optgroup>)}
-    <option value="basic">Basic (robotic) — no download</option>
+  return <select value={value} onChange={(e) => onChange(e.target.value)} disabled={st.loading} aria-label="Voice">
+    <option value="">{st.loading ? 'Loading voices…' : 'Voice: auto'}</option>
+    {accents.map((a) => <optgroup key={a} label={a}>{vs.filter((v) => v.accent === a).map((v) => <option key={v.id} value={v.id}>{v.name} · {v.feel}</option>)}</optgroup>)}
+    <option value="basic">Basic (robotic)</option>
   </select>
 }
 
-// Word-by-word caption timing using the user's own speech-to-text key. Any one connected engine is enough.
 function AlignCaptions({ pid, onDone }) {
   const [st] = useAsync(() => get('/stt/providers'), [])
-  const [pid2, setPid2] = useState(''), [busy, setBusy] = useState(false), [msg, setMsg] = useState(''), [err, setErr] = useState('')
+  const [engine, setEngine] = useState(''), [busy, setBusy] = useState(false), [msg, setMsg] = useState(''), [err, setErr] = useState('')
   const conn = (st.data?.providers || []).filter((p) => (st.data?.connected || []).includes(p.id) && p.file_stt)
-  if (st.loading) return <span className="mut">Checking caption engines…</span>
-  if (!conn.length) return <span className="mut">Connect a speech-to-text key in <a href="#/providers">Providers</a> to time the captions word by word.</span>
-  const go = async () => { setBusy(true); setErr(''); setMsg(''); try { const r = await post(`/projects/${pid}/narration/align`, { provider_id: pid2 }); setMsg(`Aligned ${r.words} words across ${r.aligned_segments} lines with ${r.provider}`); onDone && onDone() } catch (x) { setErr(x.message) } finally { setBusy(false) } }
-  return <span className="row" style={{ gap: 6, alignItems: 'center' }}>
-    <select value={pid2} onChange={(e) => setPid2(e.target.value)}><option value="">Caption engine: Auto ({conn[0].id})</option>{conn.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}</select>
-    <button style={{ background: 'var(--panel2)' }} onClick={go} disabled={busy}>{busy ? 'Aligning…' : 'Align captions to voice'}</button>
-    {msg && <span className="mut">{msg}</span>}{err && <span className="err">{err}</span>}
+  if (st.loading) return null
+  if (!conn.length) return <span className="mut" style={{ fontSize: 12 }}>Add a caption key in <a href="#/providers">Providers</a> for word-level timing.</span>
+  const go = async () => { setBusy(true); setErr(''); setMsg(''); try { const r = await post(`/projects/${pid}/narration/align`, { provider_id: engine }); setMsg(`${r.words} words timed with ${r.provider}`); onDone && onDone() } catch (x) { setErr(x.message) } finally { setBusy(false) } }
+  return <span className="row" style={{ gap: 8 }}>
+    <div style={{ width: 150 }}><select value={engine} onChange={(e) => setEngine(e.target.value)} aria-label="Caption engine"><option value="">Auto ({conn[0].id})</option>{conn.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}</select></div>
+    <button className="sec" onClick={go} disabled={busy}>{busy ? 'Aligning…' : 'Align captions'}</button>
+    {msg && <span className="mut" style={{ fontSize: 12 }}>{msg}</span>}{err && <span className="err">{err}</span>}
   </span>
 }
 
-// The speech-to-text engines and their keys. Kept beside the video-provider keys but parameterized, because
-// these keys only ever time captions.
 function SttKeys({ onSaved }) {
   const [st, reload] = useAsync(() => get('/stt/providers'), [])
   const [lang, setLang] = useState(''), [vals, setVals] = useState({}), [busy, setBusy] = useState(false), [msg, setMsg] = useState(''), [err, setErr] = useState('')
@@ -73,14 +63,13 @@ function SttKeys({ onSaved }) {
   const { providers, connected } = st.data
   const saveOne = async (pid) => { const key = (vals[pid] || '').trim(); if (!key) return; setBusy(true); setErr(''); setMsg(''); try { await post(`/stt/providers/${pid}/connect`, { api_key: key, language: lang }); setVals({ ...vals, [pid]: '' }); setMsg(`${pid} key saved`); reload(); onSaved && onSaved() } catch (x) { setErr(x.message) } finally { setBusy(false) } }
   return <div className="card">
-    <div className="row"><b className="sp">Word-level captions (speech-to-text)</b><span className="mut">{connected.length ? `${connected.length} connected` : 'none connected'}</span></div>
-    <p className="mut" style={{ fontSize: 12 }}>Optional, bring your own key. Connect one engine to time the captions to the voice word by word (and drive the karaoke highlight). Only the project's own narration audio is sent, the remote copy is deleted right after, and the result is cached, so a run stays cheap. With none connected, captions still land on the voice at line level.</p>
-    <label>Language (optional, e.g. en-IN)</label><input value={lang} onChange={(e) => setLang(e.target.value)} placeholder="provider default" style={{ maxWidth: 220 }} />
-    {providers.map((p) => <div key={p.id} className="row" style={{ alignItems: 'center', gap: 8, marginTop: 6 }}>
-      <span className="sp" style={{ minWidth: 250 }}>{p.name}{connected.includes(p.id) && <Pill s="ok">connected</Pill>}{!p.file_stt && <Pill s="warn">no file input</Pill>}</span>
+    <div className="row"><b className="sp">Caption timing keys</b><span className="mut">{connected.length ? `${connected.length} connected` : 'optional'}</span></div>
+    <p className="mut" style={{ fontSize: 12, margin: '6px 0 12px' }}>One key is enough. It times captions word by word. Only the narration audio is sent, the remote copy is deleted after, and the result is cached.</p>
+    <label>Language (optional)</label><input value={lang} onChange={(e) => setLang(e.target.value)} placeholder="provider default" style={{ maxWidth: 200, marginBottom: 8 }} />
+    {providers.map((p) => <div key={p.id} className="row" style={{ gap: 8, marginTop: 6 }}>
+      <span style={{ width: 210, flexShrink: 0 }}>{p.name} {connected.includes(p.id) && <Pill s="ok">on</Pill>}{!p.file_stt && <Pill s="warn">no file input</Pill>}</span>
       <input type="password" autoComplete="off" placeholder={connected.includes(p.id) ? 'replace key' : 'paste key'} value={vals[p.id] || ''} onChange={(e) => setVals({ ...vals, [p.id]: e.target.value })} />
       <button className="sec" onClick={() => saveOne(p.id)} disabled={busy || !vals[p.id]}>Save</button>
-      {p.key_url && <a href={p.key_url} target="_blank" rel="noreferrer">Get a key</a>}
       {connected.includes(p.id) && <button className="dng" onClick={async () => { await del(`/stt/providers/${p.id}`); reload() }}>Remove</button>}
     </div>)}
     {msg && <div className="mut" style={{ marginTop: 8 }}>{msg}</div>}{err && <div className="err" style={{ marginTop: 8 }}>{err}</div>}
@@ -90,8 +79,8 @@ function SttKeys({ onSaved }) {
 function Auth({ onAuth }) {
   const [mode, setMode] = useState('login'), [f, setF] = useState({ email: '', password: '', name: '' }), [err, setErr] = useState('')
   const go = async (e) => { e.preventDefault(); setErr(''); try { await post('/auth/' + mode, f); onAuth() } catch (x) { setErr(x.message) } }
-  return <div className="auth"><div className="brand" style={{ fontSize: 28 }}>VGOH</div>
-    <p className="mut">AI Video Generation Harness. Bring your own provider keys. Your keys, credits and projects stay private to your account; when a provider runs out of credit the project is handed to the next connected provider with the scene context. This handoff is tested with simulated providers; it has not yet been verified across two real providers.</p>
+  return <div className="auth"><div className="brand">VGOH</div>
+    <p className="mut" style={{ marginBottom: 18 }}>AI video, made from one idea. Bring your own provider keys.</p>
     <form className="card" onSubmit={go}>
       <h2>{mode === 'login' ? 'Sign in' : 'Create account'}</h2>
       {mode === 'register' && <><label>Name</label><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></>}
@@ -118,22 +107,23 @@ function Dashboard() {
   }
   return <>
     <div className="hero">
+      <h1 style={{ fontSize: 30, marginBottom: 8 }}>What should we make?</h1>
+      <p className="mut" style={{ marginTop: 0, marginBottom: 24 }}>Describe an idea. We plan it, voice it, and render it.</p>
       <form onSubmit={makeVideo}>
-        <textarea className="hero-input" rows={3} required minLength={3} autoFocus value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe your idea…" />
-        <div className="row" style={{ marginTop: 14, alignItems: 'flex-end', gap: 12 }}>
-          <div style={{ flex: 1, maxWidth: 320 }}><StylePicker value={style} onChange={setStyle} /></div>
+        <textarea className="hero-input" rows={3} required minLength={3} autoFocus value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="A short film about how a seed becomes a tree…" />
+        <div className="row" style={{ marginTop: 12, justifyContent: 'center', gap: 10 }}>
+          <div style={{ width: 220 }}><StylePicker value={style} onChange={setStyle} /></div>
           <button className="hero-btn" disabled={busy}>{busy ? 'Starting…' : 'Generate'}</button>
         </div>
         {err && <div className="err">{err}</div>}
       </form>
     </div>
     {projects.length > 0 && <>
-      <h2 style={{ marginTop: 28 }}>Your videos</h2>
-      <div className="grid">{projects.map((p) => <a key={p.id} href={'#/p/' + p.id} className="card" style={{ color: 'inherit' }}>
+      <h2 style={{ marginTop: 36 }}>Your videos</h2>
+      <div className="grid">{projects.map((p) => <a key={p.id} href={'#/p/' + p.id} className="card" style={{ color: 'inherit', marginBottom: 0 }}>
         <div className="row"><h3 className="sp">{p.title}</h3><Pill s={p.status} /></div>
-        <div className="mut">{[p.aspect_ratio, p.resolution, p.target_duration + 's'].filter(Boolean).join(' · ')}</div>
-        <div className="bar" style={{ marginTop: 10 }}><i style={{ width: Math.min(100, 100 * (p.accepted_duration || 0) / p.target_duration) + '%' }} /></div>
-        <div className="mut" style={{ marginTop: 4 }}>{fmt(p.accepted_duration)}s of {p.target_duration}s accepted</div></a>)}</div>
+        <div className="bar" style={{ margin: '12px 0 8px' }}><i style={{ width: Math.min(100, 100 * (p.accepted_duration || 0) / p.target_duration) + '%' }} /></div>
+        <div className="mut" style={{ fontSize: 12 }}>{fmt(p.accepted_duration)}s of {p.target_duration}s · {p.resolution}</div></a>)}</div>
     </>}
   </>
 }
@@ -144,19 +134,21 @@ function NewProject() {
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'number' ? Number(e.target.value) : e.target.type === 'checkbox' ? e.target.checked : e.target.value })
   const go = async (e) => { e.preventDefault(); setBusy(true); setErr('')
     try { const p = await post('/projects', f); let llm = null; try { const pv = await get('/providers'); const c = pv.connections.find((x) => x.provider_id === 'llm_openai_compat'); if (c) llm = { model: (c.config || {}).model || 'default' } } catch (_) { /* heuristic planner */ } await post(`/projects/${p.id}/plan`, llm ? { llm } : {}); location.hash = '/p/' + p.id } catch (x) { setErr(x.message); setBusy(false) } }
-  return <form onSubmit={go}><h1>New video</h1>
-    <div className="card"><label>Title</label><input required value={f.title} onChange={set('title')} />
-      <label>Concept / brief</label><textarea value={f.concept} onChange={set('concept')} placeholder="What is the video about? Who is it for?" />
-      <label>Script or narration (optional, used for scene timing and subtitles)</label><textarea value={f.script} onChange={set('script')} /></div>
-    <div className="card"><div className="grid">
-      <div><label>Duration (seconds)</label><input type="number" min={2} max={600} value={f.target_duration} onChange={set('target_duration')} /></div>
-      <div><label>Aspect ratio</label><select value={f.aspect_ratio} onChange={set('aspect_ratio')}><option>9:16</option><option>16:9</option><option>1:1</option></select></div>
-      <div><label>Resolution</label><select value={f.resolution} onChange={set('resolution')}><option>1080p</option><option>720p</option></select></div>
-      <div><label>FPS</label><input type="number" min={12} max={60} value={f.fps} onChange={set('fps')} /></div></div>
-      <StylePicker value={f.style} onChange={(v) => setF({ ...f, style: v })} />
-      <label>Spend mode</label><select value={f.mode} onChange={set('mode')}><option value="free_only">Free credits only (no paid usage)</option></select>
-      <label className="row"><input type="checkbox" style={{ width: 'auto' }} checked={f.require_storyboard_approval} onChange={set('require_storyboard_approval')} /> Review the storyboard before generating</label></div>
-    {err && <div className="err">{err}</div>}<button disabled={busy}>{busy ? 'Planning…' : 'Create and plan storyboard'}</button></form>
+  return <form onSubmit={go} style={{ maxWidth: 620 }}><h1>New video</h1>
+    <div className="card">
+      <label>Title</label><input required value={f.title} onChange={set('title')} />
+      <label>Idea</label><textarea value={f.concept} onChange={set('concept')} placeholder="What is the video about?" />
+      <label>Narration (optional)</label><textarea value={f.script} onChange={set('script')} placeholder="Leave empty and we write one from your idea." />
+      <div className="grid" style={{ marginTop: 4 }}>
+        <div><label>Seconds</label><input type="number" min={2} max={600} value={f.target_duration} onChange={set('target_duration')} /></div>
+        <div><label>Shape</label><select value={f.aspect_ratio} onChange={set('aspect_ratio')}><option>9:16</option><option>16:9</option><option>1:1</option></select></div>
+        <div><label>Quality</label><select value={f.resolution} onChange={set('resolution')}><option>1080p</option><option>720p</option></select></div>
+      </div>
+      <label>Style</label><StylePicker value={f.style} onChange={(v) => setF({ ...f, style: v })} />
+      <label className="check" style={{ marginTop: 14 }}><input type="checkbox" checked={f.require_storyboard_approval} onChange={set('require_storyboard_approval')} /> Review the storyboard first</label>
+    </div>
+    {err && <div className="err">{err}</div>}
+    <button disabled={busy}>{busy ? 'Planning…' : 'Create video'}</button></form>
 }
 
 function Console({ pid }) {
@@ -210,25 +202,29 @@ function Project({ pid }) {
   const running = ['GENERATING', 'SELECTING_PROVIDER', 'DOWNLOADING', 'VALIDATING', 'COMPOSING'].includes(p.status)
   const colors = { ACCEPTED: '#1f6b52', GENERATING: '#14617a', FAILED: '#6b2a2a', RETRYING: '#6b5513' }
   return <>
-    <div className="row"><h1 className="sp">{p.title}</h1><Pill s={p.status} /></div>
-    <p className="mut">{p.aspect_ratio} · {p.resolution || p.canonical_state?.resolution || '720p'} · {p.fps}fps · {p.target_duration}s · {fmt(p.accepted_duration)}s accepted</p>
-    <div className="row" style={{ marginBottom: 12 }}>
-      {['STORYBOARD_READY', 'AWAITING_USER_APPROVAL'].includes(p.status) && <button onClick={() => act(() => post(`/projects/${pid}/approve`))}>Approve storyboard</button>}
+    <div className="row" style={{ marginBottom: 4 }}><h1 className="sp">{p.title}</h1><Pill s={p.status} /></div>
+    <p className="mut" style={{ marginTop: 0 }}>{[p.target_duration + 's', p.resolution || '720p', p.aspect_ratio].join(' · ')}</p>
+    <div className="row" style={{ margin: '16px 0' }}>
+      {['STORYBOARD_READY', 'AWAITING_USER_APPROVAL'].includes(p.status) && <button onClick={() => act(() => post(`/projects/${pid}/approve`))}>Approve</button>}
       {['STORYBOARD_READY', 'READY', 'APPROVED'].includes(p.status) && <button onClick={() => act(() => post(`/projects/${pid}/generate`))}>Generate</button>}
       {running && <button className="sec" onClick={() => act(() => post(`/projects/${pid}/pause`))}>Pause</button>}
       {p.status === 'PAUSED' && <button onClick={() => act(() => post(`/projects/${pid}/resume`))}>Resume</button>}
-      {['WAITING_FOR_CREDITS', 'WAITING_FOR_PROVIDER', 'FAILED'].includes(p.status) && <button onClick={() => act(() => post(`/projects/${pid}/resume`))}>Retry now</button>}
-      {!['COMPLETED', 'CANCELLED'].includes(p.status) && <button className="dng" onClick={() => confirm('Cancel this project?') && act(() => post(`/projects/${pid}/cancel`))}>Cancel</button>}
-      {tl.accepted >= tl.total - 0.05 && <button onClick={doExport}>Export final video</button>}</div>
-    <div className="card"><div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-      <VoicePicker value={voice} onChange={setVoice} />
-      <button style={{ background: 'var(--panel2)' }} onClick={addVoice}>Add voice</button>
-      <AlignCaptions pid={pid} onDone={reload} />
-      <label className="row" style={{ gap: 6 }}><input type="checkbox" style={{ width: 'auto' }} checked={burnCaptions} onChange={(e) => setBurnCaptions(e.target.checked)} /> Burn captions</label>
-      <label className="row" style={{ gap: 6 }}><input type="checkbox" style={{ width: 'auto' }} checked={karaoke} onChange={(e) => setKaraoke(e.target.checked)} disabled={!burnCaptions} /> Highlight spoken words <span className="mut">(word-by-word after you align captions)</span></label>
-      <span className="mut">Captions match the film style; the neural voice already times each line to the speech, and a connected caption engine refines it to the word.</span>
-    </div></div>
-    {['WAITING_FOR_CREDITS', 'WAITING_FOR_PROVIDER'].includes(p.status) && <div className="banner">Waiting: no eligible provider has credit. Connect another provider in <a href="#/providers">Providers</a>; generation continues from the same scene automatically.</div>}
+      {['WAITING_FOR_CREDITS', 'WAITING_FOR_PROVIDER', 'FAILED'].includes(p.status) && <button onClick={() => act(() => post(`/projects/${pid}/resume`))}>Retry</button>}
+      {tl.accepted >= tl.total - 0.05 && <button onClick={doExport}>Export video</button>}
+      {!['COMPLETED', 'CANCELLED'].includes(p.status) && <button className="sec" onClick={() => confirm('Cancel this project?') && act(() => post(`/projects/${pid}/cancel`))}>Cancel</button>}
+    </div>
+    <div className="card">
+      <div className="row" style={{ gap: 10 }}>
+        <div style={{ width: 190 }}><VoicePicker value={voice} onChange={setVoice} /></div>
+        <button className="sec" onClick={addVoice}>Add voice</button>
+        <AlignCaptions pid={pid} onDone={reload} />
+      </div>
+      <div className="row" style={{ gap: 18, marginTop: 12 }}>
+        <label className="check"><input type="checkbox" checked={burnCaptions} onChange={(e) => setBurnCaptions(e.target.checked)} /> Burn captions</label>
+        <label className="check"><input type="checkbox" checked={karaoke} onChange={(e) => setKaraoke(e.target.checked)} disabled={!burnCaptions} /> Word highlight</label>
+      </div>
+    </div>
+    {['WAITING_FOR_CREDITS', 'WAITING_FOR_PROVIDER'].includes(p.status) && <div className="banner">No provider has credit right now. <a href="#/providers">Connect one</a> to continue.</div>}
     {err && <div className="err">{err}</div>}{msg && <div className="card" style={{ borderColor: "var(--ok, #3a7)" }}>{msg}</div>}
     {(running || ['RETRYING', 'SWITCHING_PROVIDER', 'WAITING_FOR_CREDITS', 'WAITING_FOR_PROVIDER', 'FINAL_VALIDATION'].includes(p.status)) && p.status !== 'MANUAL_ACTION_REQUIRED'
       ? <Process p={p} scenes={scenes} pid={pid} />
@@ -284,13 +280,13 @@ function BulkKeys({ onSaved }) {
     } catch (x) { setErr(x.message) } finally { setBusy(false) }
   }
   return <div className="card">
-    <div className="row"><b className="sp">Enter keys for several providers at once</b><span className="mut">{configured_count} of {providers.length} providers have keys</span></div>
-    <p className="mut" style={{ fontSize: 12 }}>Paste a key for any provider and save them all in one go. Keys are encrypted on the server and never sent back to the browser.</p>
-    {savable.map((p) => <div key={p.provider_id} className="row" style={{ alignItems: 'center', gap: 8, marginTop: 6 }}>
-      <span className="sp" style={{ minWidth: 220 }}>{p.name}{p.is_mock && <Pill s="warn">MOCK</Pill>}{p.has_key && <Pill s="ok">configured</Pill>}</span>
+    <div className="row"><b className="sp">Provider keys</b><span className="mut">{configured_count}/{providers.length} connected</span></div>
+    <p className="mut" style={{ fontSize: 12, margin: '6px 0 12px' }}>Paste a key for any provider and save them together. Keys are encrypted and never shown again.</p>
+    {savable.map((p) => <div key={p.provider_id} className="row" style={{ gap: 8, marginTop: 6 }}>
+      <span style={{ width: 210, flexShrink: 0 }}>{p.name} {p.is_mock && <Pill s="warn">MOCK</Pill>}{p.has_key && <Pill s="ok">on</Pill>}</span>
       <input type="password" autoComplete="off" placeholder={p.has_key ? 'replace key' : 'paste key'} value={vals[p.provider_id] || ''} onChange={(e) => setVals({ ...vals, [p.provider_id]: e.target.value })} />
     </div>)}
-    <div className="row" style={{ marginTop: 12 }}><button onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save all entered keys'}</button>{msg && <span className="mut">{msg}</span>}</div>
+    <div className="row" style={{ marginTop: 12 }}><button onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save keys'}</button>{msg && <span className="mut">{msg}</span>}</div>
     {err && <div className="err">{err}</div>}
   </div>
 }
@@ -304,18 +300,18 @@ function Providers() {
   const { catalog, connections } = st.data
   const connect = async (e) => { e.preventDefault(); setErr(''); try { await post(`/providers/${sel.id}/connect`, { label: f.label, secret: f.secret || null, balance: f.balance === '' ? null : Number(f.balance), config: sel.id === 'llm_openai_compat' ? { base_url: f.base_url || '', model: f.model || 'default' } : sel.is_mock && f.init !== '' && f.init != null ? { initial_credits: Number(f.init) } : (sel.id === 'replicate' && f.free ? { free_trial_only: true } : {}) }); setSel(null); setF({ label: 'default', secret: '', balance: '' }); reload() } catch (x) { setErr(x.message) } }
   return <><h1>Providers</h1>
-    <div className="note">Keys are encrypted on the server and never sent back to the browser. Credits are tracked per connection; a balance is only trusted when the provider reports it, otherwise it is marked as entered by you.</div>
-    <h2>Your connections</h2>
-    {connections.map((c) => <div className="card" key={c.id}><div className="row"><b className="sp">{c.provider_id} / {c.label}</b><span className="mut">{c.secret_hint}</span>
-      <button className="sec" onClick={async () => setLed({ id: c.id, rows: await get(`/credentials/${c.id}/ledger`) })}>Ledger</button><button className="dng" onClick={async () => { await del('/credentials/' + c.id); reload() }}>Remove</button></div>
-      {c.pools.map((q) => <div key={q.id} className="mut">{fmt(q.available)} {q.unit} available ({q.balance_source}, confidence {q.confidence}) {q.exhausted && <Pill s="WAITING_FOR_CREDITS">exhausted</Pill>} {q.is_paid && <Pill s="warn">paid</Pill>}</div>)}</div>)}
-    {!connections.length && <p className="mut">None yet.</p>}
-    {led && <div className="card"><h3>Ledger</h3><table><tbody>{led.rows.map((r, i) => <tr key={i}><td>{r.kind || r.entry_type}</td><td>{r.amount}</td><td className="mut">{r.note || r.reason || ''}</td></tr>)}</tbody></table></div>}
-    <h2 style={{ marginTop: 18 }}>API keys</h2>
+    <p className="mut" style={{ marginTop: 0, marginBottom: 18 }}>Bring your own keys. They are encrypted and never sent back to the browser.</p>
     <BulkKeys onSaved={reload} />
-    <h2 style={{ marginTop: 18 }}>Word-level captions</h2>
+    <h2 style={{ marginTop: 22 }}>Caption timing</h2>
     <SttKeys onSaved={reload} />
-    <h2 style={{ marginTop: 18 }}>Catalog</h2>
+    {connections.length > 0 && <><h2>Connections</h2>
+      {connections.map((c) => <div className="card" key={c.id}><div className="row"><b className="sp">{c.provider_id}</b><span className="mut">{c.secret_hint}</span>
+        <button className="sec" onClick={async () => setLed({ id: c.id, rows: await get(`/credentials/${c.id}/ledger`) })}>Ledger</button><button className="dng" onClick={async () => { await del('/credentials/' + c.id); reload() }}>Remove</button></div>
+        {c.pools.map((q) => <div key={q.id} className="mut" style={{ fontSize: 13 }}>{fmt(q.available)} {q.unit} available {q.exhausted && <Pill s="WAITING_FOR_CREDITS">exhausted</Pill>}</div>)}</div>)}
+    </>}
+    {!connections.length && <p className="mut">No connections yet.</p>}
+    {led && <div className="card"><h3>Ledger</h3><table><tbody>{led.rows.map((r, i) => <tr key={i}><td>{r.kind || r.entry_type}</td><td>{r.amount}</td><td className="mut">{r.note || r.reason || ''}</td></tr>)}</tbody></table></div>}
+    <h2 style={{ marginTop: 22 }}>Catalog</h2>
     {sel && <form className="card" onSubmit={connect}><h3>Connect {sel.name}</h3>
       <label>Label</label><input value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} />
       <label>{sel.id === 'hf_space_ltx' ? 'Hugging Face token (optional: leave empty for the small anonymous allowance, or paste a free-account token to use your own)' : 'API key (stored encrypted, server side)'}</label><input type="password" autoComplete="off" value={f.secret} onChange={(e) => setF({ ...f, secret: e.target.value })} />
@@ -427,7 +423,7 @@ export default function App() {
   if (user === undefined) return <Waking />
   if (!user) return <Auth onAuth={load} />
   const m = h.match(/^\/p\/(.+)$/)
-  const nav = [['/', 'Dashboard'], ['/new', 'New video'], ['/characters', 'Characters'], ['/providers', 'Providers'], ['/help', 'Help & keys'], ['/about', 'About']]
+  const nav = [['/', 'Videos'], ['/new', 'New video'], ['/providers', 'Keys'], ['/help', 'Help']]
   return <div className="shell"><aside className="side"><div className="brand">VGOH</div><nav className="nav">{nav.map(([p, l]) => <a key={p} href={'#' + p} className={h === p ? 'on' : ''}>{l}</a>)}</nav>
     <div className="mut" style={{ marginTop: 20, fontSize: 12 }}>{user.email}<br /><a href="#" onClick={async (e) => { e.preventDefault(); await post('/auth/logout'); setUser(null) }}>Sign out</a></div></aside>
     <main className="main">{m ? <Project pid={m[1]} key={m[1]} /> : h === '/new' ? <NewProject /> : h === '/providers' ? <Providers /> : h === '/characters' ? <Characters /> : h === '/help' ? <Help /> : h === '/about' ? <Coverage /> : <Dashboard />}</main></div>
